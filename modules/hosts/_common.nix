@@ -34,6 +34,8 @@
     self.nixosModules.metrics-exporter
     self.nixosModules.monitoring
     self.nixosModules.caddy-extra
+    self.nixosModules.pocket-id-extra
+    self.nixosModules.tinyauth-extra
     self.nixosModules.ollama-extra
     self.nixosModules.podman-extra
     self.nixosModules.nixarr
@@ -59,6 +61,8 @@
   services.nixarr.enable = lib.mkDefault false;
   services.nix-ld.enable = lib.mkDefault false;
   services.vsc-tunnel.enable = lib.mkDefault false;
+  services.pocket-id-extra.enable = lib.mkDefault false;
+  services.tinyauth-extra.enable = lib.mkDefault false;
   programs.openscreen.enable = lib.mkDefault false;
 
   hardware.cpu.amd.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;

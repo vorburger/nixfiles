@@ -38,6 +38,8 @@ mkHost {
         services.zram.enable = true;
         services.hello.enable = true;
         services.caddy-extra.enable = true;
+        services.pocket-id-extra.enable = true;
+        services.tinyauth-extra.enable = true;
         services.enola = {
           enable = false;
           builder.enable = !vmTest;
