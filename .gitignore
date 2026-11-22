@@ -22,5 +22,8 @@ docs/site/
 # Sub-Flakes Examples
 examples/**/.vscode/
 
+# Sub-Flakes Generated Files
+flakes/java/.vscode/settings.json
+
 # Worktrees
 .worktrees/
