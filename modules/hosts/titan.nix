@@ -194,6 +194,12 @@ mkHost {
           jobs.enola = {
             srcDir = "/var/lib/enola/data";
           };
+          jobs.pocket-id = {
+            srcDir = "/var/lib/pocket-id";
+            sqliteDbs = [
+              "data/pocket-id.db"
+            ];
+          };
         };
       }
     )

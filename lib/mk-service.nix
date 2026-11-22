@@ -13,6 +13,7 @@
       config,
       lib,
       pkgs,
+      utils,
       ...
     }@args:
     let
@@ -33,7 +34,7 @@
           content (
             args
             // {
-              inherit cfg pkgs;
+              inherit cfg pkgs utils;
               selfCfg = cfg;
             }
           )

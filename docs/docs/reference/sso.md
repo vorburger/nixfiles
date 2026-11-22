@@ -6,7 +6,7 @@ This document describes the self-hosted Passkey (WebAuthn) Single Sign-On stack 
 
 1. **Pocket ID (`services.pocket-id-extra`, `https://id.home.vorburger.ch`)**:
    - Passkey-only OpenID Connect (OIDC) identity provider (`127.0.0.1:1411`).
-   - State is stored in SQLite under `/var/lib/pocket-id/pocket-id.db`.
+   - State is stored in SQLite under `/var/lib/pocket-id/data/pocket-id.db`.
    - Encryption key is loaded via systemd `LoadCredential` (`credentials.ENCRYPTION_KEY`) from `/run/secrets/pocket-id-encryption-key` (`secrets/encrypted/pocket-id-encryption-key.age`).
    - Apps that natively support OIDC (such as Grafana) can connect directly to Pocket ID.
 
@@ -72,7 +72,7 @@ app.home.vorburger.ch {
 
 ## Backups
 
-Before adding a `services.backup.jobs.pocket-id` entry (`srcDir = "/var/lib/pocket-id"`, `sqliteDbs = [ "pocket-id.db" ]`), first create the ZFS dataset on `titan` so systemd's generated `.mount` unit succeeds:
+`services.backup.jobs.pocket-id` is configured on `titan` with `srcDir = "/var/lib/pocket-id"` and `sqliteDbs = [ "data/pocket-id.db" ]`. Before enabling or switching it on `titan`, ensure the ZFS dataset exists so systemd's generated `.mount` unit succeeds:
 
 ```bash
 sudo zfs create -p bardioc/services/pocket-id
@@ -83,4 +83,4 @@ sudo chattr +i /bardioc/services
 ```
 
 > [!IMPORTANT]
-> Keep `secrets/encrypted/pocket-id-encryption-key.age` across restores: Pocket ID encrypts sensitive database columns and signing keys with `ENCRYPTION_KEY`, so restoring `pocket-id.db` requires the same encryption key.
+> Keep `secrets/encrypted/pocket-id-encryption-key.age` across restores: Pocket ID encrypts sensitive database columns and signing keys with `ENCRYPTION_KEY`, so restoring `data/pocket-id.db` requires the same encryption key.

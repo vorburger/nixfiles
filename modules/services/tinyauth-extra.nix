@@ -58,6 +58,10 @@ lib.recursiveUpdate secret {
             OAUTH_PROVIDERS_POCKETID_SCOPES = "openid,email,profile,groups";
           };
         };
+
+        systemd.services.tinyauth.restartTriggers = [
+          ../../secrets/encrypted/tinyauth-env.age
+        ];
       };
   };
 }
