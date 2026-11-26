@@ -41,8 +41,16 @@ mkHost {
         services.pocket-id-extra.enable = true;
         services.tinyauth-extra.enable = true;
         services.enola = {
-          enable = false;
+          enable = true;
           builder.enable = !vmTest;
+          environment = {
+            # Placeholder SMTP/support settings (Enola requires these at startup even when email is unused)
+            ENOLA_EMAIL_SMTP_HOST = "smtp.invalid";
+            ENOLA_EMAIL_SMTP_PORT = "587";
+            ENOLA_EMAIL_SMTP_SENDER = "noreply@vaish.home.vorburger.ch";
+            ENOLA_EMAIL_SMTP_PASSWORD = "disabled";
+            ENOLA_SUPPORT_EMAIL = "support@vaish.home.vorburger.ch";
+          };
         };
         services.podman-extra.enable = true;
         services.vsc-tunnel.enable = true;

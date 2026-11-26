@@ -26,17 +26,25 @@ lib.recursiveUpdate secret {
         services.caddy = {
           enable = true;
           openFirewall = true;
+          environmentFile = lib.mkIf config.services.enola.enable "/run/secrets/enola-origin-secret";
 
           extraConfig = lib.mkIf config.services.tinyauth-extra.enable ''
-            # Reusable forward_auth snippet backed by Tinyauth + Pocket ID.
+            # Strip client-supplied Remote-* headers.
             # IMPORTANT: Always import inside a `route { ... }` block so stripping
-            # client-supplied Remote-* headers runs strictly before `forward_auth`.
-            (homelab_auth) {
+            # runs strictly before `forward_auth` or `reverse_proxy`.
+            (strip_remote_headers) {
               request_header -Remote-User
               request_header -Remote-Name
               request_header -Remote-Email
               request_header -Remote-Groups
               request_header -Remote-Sub
+            }
+
+            # Reusable forward_auth snippet backed by Tinyauth + Pocket ID.
+            # IMPORTANT: Always import inside a `route { ... }` block so stripping
+            # client-supplied Remote-* headers runs strictly before `forward_auth`.
+            (homelab_auth) {
+              import strip_remote_headers
               forward_auth ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port} {
                 uri /api/auth/caddy
                 copy_headers Remote-User Remote-Name Remote-Email Remote-Groups Remote-Sub
@@ -74,21 +82,58 @@ lib.recursiveUpdate secret {
               "seerr.home.vorburger.ch".extraConfig = ''
                 reverse_proxy :5055
               '';
-              # Enola2 UI & API (https://vaish.home.vorburger.ch)
-              "vaish.home.vorburger.ch".extraConfig = ''
-                handle /v1/* {
-                  reverse_proxy :2609
-                }
-                handle /widget/* {
-                  reverse_proxy :2609
-                }
-                handle {
-                  root * /var/lib/enola/ui
-                  try_files {path} /index.html
-                  file_server
-                }
-              '';
             }
+            (lib.mkIf config.services.enola.enable {
+              # Enola2 UI & API (https://vaish.home.vorburger.ch)
+              "vaish.home.vorburger.ch".extraConfig =
+                if config.services.tinyauth-extra.enable then
+                  ''
+                    @api_key {
+                      path /v1/*
+                      header X-API-Key *
+                    }
+                    handle @api_key {
+                      route {
+                        import strip_remote_headers
+                        reverse_proxy 127.0.0.1:${toString config.services.enola.port} {
+                          header_up X-Origin-Secret {$ORIGIN_SECRET}
+                        }
+                      }
+                    }
+                    handle {
+                      route {
+                        import homelab_auth
+                        handle {
+                          @enola_backend path /v1/* /widget/* /ws
+                          handle @enola_backend {
+                            reverse_proxy 127.0.0.1:${toString config.services.enola.port} {
+                              header_up X-Origin-Secret {$ORIGIN_SECRET}
+                            }
+                          }
+                          handle {
+                            root * ${config.services.enola.uiDir}
+                            try_files {path} /index.html
+                            file_server
+                          }
+                        }
+                      }
+                    }
+                  ''
+                else
+                  ''
+                    @enola_backend path /v1/* /widget/* /ws
+                    handle @enola_backend {
+                      reverse_proxy 127.0.0.1:${toString config.services.enola.port} {
+                        header_up X-Origin-Secret {$ORIGIN_SECRET}
+                      }
+                    }
+                    handle {
+                      root * ${config.services.enola.uiDir}
+                      try_files {path} /index.html
+                      file_server
+                    }
+                  '';
+            })
             (lib.mkIf config.services.pocket-id-extra.enable {
               "id.home.vorburger.ch".extraConfig = ''
                 reverse_proxy ${config.services.pocket-id-extra.host}:${toString config.services.pocket-id-extra.port}
@@ -101,7 +146,7 @@ lib.recursiveUpdate secret {
             })
           ];
           # Auth: Passkey SSO via Pocket ID (id.home.vorburger.ch) + Tinyauth (auth.home.vorburger.ch) + (homelab_auth);
-          # currently wired on hello.home.vorburger.ch; next: integrate vaish.home.vorburger.ch and other homelab apps.
+          # wired on hello.home.vorburger.ch and vaish.home.vorburger.ch.
           # TODO Services overview welcome sort of page; static, or auto-generated?
           # TODO http://localhost/ should show ^^^ it
           # TODO http://home.vorburger.ch/ should show ^^^ it
@@ -119,11 +164,16 @@ lib.recursiveUpdate secret {
           '';
         };
 
-        systemd.services.caddy.serviceConfig.Environment = [
-          "GCP_PROJECT=dns-vorburger"
-          "GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/caddy-gcp-sa"
-          "GCP_APPLICATION_CREDENTIALS=/run/secrets/caddy-gcp-sa"
-        ];
+        systemd.services.caddy = {
+          restartTriggers = lib.mkIf config.services.enola.enable [
+            ../../secrets/encrypted/enola-origin-secret.age
+          ];
+          serviceConfig.Environment = [
+            "GCP_PROJECT=dns-vorburger"
+            "GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/caddy-gcp-sa"
+            "GCP_APPLICATION_CREDENTIALS=/run/secrets/caddy-gcp-sa"
+          ];
+        };
       };
   };
 }

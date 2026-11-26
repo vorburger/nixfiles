@@ -1,21 +1,36 @@
 let
   inherit (import ../../lib/mk-secret.nix) mkSecret;
   inherit (import ../../lib/mk-service.nix) mkService;
-  secret = mkSecret {
+  secretGithubToken = mkSecret {
     name = "enola-github-token";
-    moduleName = "enola";
+    moduleName = "_enola_github_token";
     mode = "0400";
     owner = "enola-builder";
     group = "enola-builder";
   };
+  secretOrigin = mkSecret {
+    name = "enola-origin-secret";
+    moduleName = "_enola_origin_secret";
+    mode = "0400";
+    owner = "root";
+    group = "root";
+  };
 in
-{ lib, ... }:
-lib.recursiveUpdate secret {
+_: {
+  flake.secretRules =
+    recipients:
+    (secretGithubToken.flake.secretRules recipients) // (secretOrigin.flake.secretRules recipients);
+
   flake.nixosModules.enola = mkService {
     name = "enola";
     description = "Enola Java server service";
     extraOptions =
-      { lib, pkgs, ... }:
+      {
+        config,
+        lib,
+        pkgs,
+        ...
+      }:
       {
         port = lib.mkOption {
           type = lib.types.port;
@@ -48,6 +63,39 @@ lib.recursiveUpdate secret {
           default = [ ];
           description = "Extra arguments to pass to the java -jar command after server and port.";
         };
+        uiUrl = lib.mkOption {
+          type = lib.types.str;
+          default = "https://vaish.home.vorburger.ch";
+          description = "Public origin URL for the Enola UI (passed as UI_URL to enola.service and API_URL to enola-builder).";
+        };
+        authMode = lib.mkOption {
+          type = lib.types.enum [
+            "proxy-headers"
+            "clerk"
+          ];
+          default = "proxy-headers";
+          description = "Authentication mode passed as ENOLA_AUTH_MODE (proxy-headers maps to VITE_AUTH_MODE=proxy in enola-builder).";
+        };
+        defaultUserRoles = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ "byok" ];
+          description = "Default roles assigned to newly auto-provisioned users in proxy-headers mode via ENOLA_DEFAULT_USER_ROLES.";
+        };
+        logoutUrl = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default =
+            if config.services.tinyauth-extra.enable or false then
+              "${config.services.tinyauth-extra.appUrl}/logout"
+            else
+              null;
+          defaultText = lib.literalExpression ''if config.services.tinyauth-extra.enable then "''${config.services.tinyauth-extra.appUrl}/logout" else null'';
+          description = "Logout URL passed as VITE_AUTH_LOGOUT_URL when building enola2ui.";
+        };
+        environment = lib.mkOption {
+          type = lib.types.attrsOf lib.types.str;
+          default = { };
+          description = "Additional environment variables for enola.service.";
+        };
         builder = {
           enable = lib.mkOption {
             type = lib.types.bool;
@@ -75,6 +123,7 @@ lib.recursiveUpdate secret {
             bash
             git
             coreutils
+            findutils
             nix
             direnv
             rsync
@@ -94,6 +143,10 @@ lib.recursiveUpdate secret {
             fi
 
             set -x
+            # Prevent detached git gc/maintenance from being killed by systemd on oneshot exit
+            git config --global gc.autoDetach false
+            git config --global maintenance.autoDetach false
+
             WORK_DIR="/var/lib/enola-builder"
             cd "$WORK_DIR"
 
@@ -105,16 +158,26 @@ lib.recursiveUpdate secret {
             fi
 
             cd "$WORK_DIR/enola2"
+            find .git -name '*.lock' -delete
             git fetch origin
             git checkout main
             git pull --ff-only origin main
             direnv allow .
 
             cd "$WORK_DIR/enola2ui"
+            find .git -name '*.lock' -delete
             git fetch origin
             git checkout main
             git pull --ff-only origin main
             direnv allow .
+
+            export API_URL=${lib.escapeShellArg cfg.uiUrl}
+            export VITE_AUTH_MODE=${
+              lib.escapeShellArg (if cfg.authMode == "proxy-headers" then "proxy" else "clerk")
+            }
+            export VITE_AUTH_LOGOUT_URL=${
+              lib.escapeShellArg (if cfg.logoutUrl != null then cfg.logoutUrl else "")
+            }
 
             cd "$WORK_DIR/enola2"
             ./scripts/deploy
@@ -122,7 +185,10 @@ lib.recursiveUpdate secret {
         };
       in
       {
-        age.secrets = lib.mkIf cfg.builder.enable secret.flake.nixosModules.enola.age.secrets;
+        age.secrets = lib.mkMerge [
+          secretOrigin.flake.nixosModules._enola_origin_secret.age.secrets
+          (lib.mkIf cfg.builder.enable secretGithubToken.flake.nixosModules._enola_github_token.age.secrets)
+        ];
 
         users.users.enola = {
           isSystemUser = true;
@@ -164,12 +230,25 @@ lib.recursiveUpdate secret {
         systemd.services.enola = {
           description = "Enola Java Server";
           wantedBy = [ "multi-user.target" ];
-          after = [ "network.target" ];
+          after = [
+            "network.target"
+            "agenix.service"
+          ];
+          restartTriggers = [ ../../secrets/encrypted/enola-origin-secret.age ];
+          environment = {
+            ENOLA_AUTH_MODE = cfg.authMode;
+            UI_URL = cfg.uiUrl;
+          }
+          // lib.optionalAttrs (cfg.defaultUserRoles != [ ]) {
+            ENOLA_DEFAULT_USER_ROLES = lib.concatStringsSep "," cfg.defaultUserRoles;
+          }
+          // cfg.environment;
           serviceConfig = {
             Type = "simple";
             User = "enola";
             Group = "enola";
             WorkingDirectory = cfg.dataDir;
+            EnvironmentFile = [ "/run/secrets/enola-origin-secret" ];
             ExecStart = "${cfg.package}/bin/java -jar ${cfg.jarPath} server ${toString cfg.port} ${lib.escapeShellArgs cfg.extraArgs}";
             Restart = "on-failure";
             RestartSec = "5s";
@@ -185,6 +264,7 @@ lib.recursiveUpdate secret {
           path = with pkgs; [
             bash
             coreutils
+            findutils
             git
             nix
             direnv

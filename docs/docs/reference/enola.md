@@ -16,9 +16,12 @@ The `services.enola` module configures a systemd service to run an [Enola](https
    - **Frontend Web UI**: `/var/lib/enola/ui/` (mode `0775`, owned by `enola-builder:enola`).
    - **Runtime Data Directory**: `/var/lib/enola/data/` (mode `0700`, owned by `enola:enola` on high-speed NVMe SSD).
 
-3. **Web Serving & Reverse Proxy (`vaish.home.vorburger.ch`)**:
+3. **Web Serving, Reverse Proxy & Passkey SSO (`vaish.home.vorburger.ch`)**:
    - Caddy serves the frontend Single Page Application (SPA) static files from `/var/lib/enola/ui`.
-   - Caddy proxies all API requests matching `/v1/*` and `/widget/*` directly to `127.0.0.1:2609`.
+   - When `services.tinyauth-extra.enable = true`, Caddy protects browser traffic via `(homelab_auth)` (Tinyauth + Pocket ID Passkey SSO), stripping any client-supplied `Remote-*` headers before `forward_auth` injects verified `Remote-User`, `Remote-Name`, `Remote-Email`, `Remote-Groups`, and `Remote-Sub` headers.
+   - API calls to `/v1/*` carrying an `X-API-Key` header bypass interactive `forward_auth` while still stripping all `Remote-*` headers so callers cannot forge proxy identities.
+   - Caddy proxies `/v1/*`, `/widget/*`, and `/ws` (Voice WebSocket) to `127.0.0.1:2609` and injects `X-Origin-Secret` (`$ORIGIN_SECRET` from `/run/secrets/enola-origin-secret`) so Enola trusts the proxy headers and rejects unproxied local requests in production mode.
+   - `enola.service` runs with `ENOLA_AUTH_MODE=proxy-headers` (default), `UI_URL=https://vaish.home.vorburger.ch`, and `ENOLA_DEFAULT_USER_ROLES=byok` so auto-provisioned users can configure personal API keys (or use local Ollama) without Clerk billing.
    - **Same-Origin API Connection**: Because both the UI and the backend API are served under `https://vaish.home.vorburger.ch`:
      - Browsers will never block requests due to Mixed Content (HTTPS -> HTTP).
      - Cross-Origin Resource Sharing (CORS) issues are eliminated.
@@ -32,7 +35,7 @@ The `services.enola` module configures a systemd service to run an [Enola](https
 
 5. **Automated Scheduled Builder (`services.enola.builder.enable`)**:
    - When enabled, systemd timer `enola-builder.timer` runs periodically (`OnCalendar = "hourly"` by default).
-   - Executes `enola-builder.service`, which clones/updates `enola2` and `enola2ui`, builds the fat JAR and frontend, copies them to `/var/lib/enola/server/enola.jar` and `/var/lib/enola/ui/`, and restarts `enola.service`.
+   - Executes `enola-builder.service`, which clones/updates `enola2` and `enola2ui`, exports `API_URL`, `VITE_AUTH_MODE` (`proxy` when `authMode = "proxy-headers"`), and `VITE_AUTH_LOGOUT_URL`, builds the fat JAR and frontend via `./scripts/deploy`, copies them to `/var/lib/enola/server/enola.jar` and `/var/lib/enola/ui/`, and restarts `enola.service`.
 
 6. **Backup Integration**:
    - Integrated with [`services.backup`](backup.md) on host `titan` to automatically back up `/var/lib/enola/data` daily to `/bardioc/services/enola`.
@@ -52,6 +55,14 @@ services.enola = {
   builder = {
     enable = !vmTest; # enable automated hourly builder on bare metal
     calendar = "hourly";
+  };
+  environment = {
+    # Enola currently requires SMTP & support env vars at startup even when unused
+    ENOLA_EMAIL_SMTP_HOST = "smtp.invalid";
+    ENOLA_EMAIL_SMTP_PORT = "587";
+    ENOLA_EMAIL_SMTP_SENDER = "noreply@vaish.home.vorburger.ch";
+    ENOLA_EMAIL_SMTP_PASSWORD = "disabled";
+    ENOLA_SUPPORT_EMAIL = "support@vaish.home.vorburger.ch";
   };
 };
 ```
@@ -73,21 +84,33 @@ services.backup.jobs.enola = {
 - `services.enola.dataDir`: Working directory and data directory for the server (defaults to `/var/lib/enola/data`).
 - `services.enola.package`: OpenJDK package used to run the JAR (defaults to `pkgs.openjdk25_headless`).
 - `services.enola.extraArgs`: List of additional string arguments passed to the server invocation.
+- `services.enola.uiUrl`: Public origin URL for the Enola UI (defaults to `"https://vaish.home.vorburger.ch"`), passed as `UI_URL` to `enola.service` and `API_URL` to `enola-builder`.
+- `services.enola.authMode`: Authentication mode passed as `ENOLA_AUTH_MODE` (`"proxy-headers"` or `"clerk"`, defaults to `"proxy-headers"`, which sets `VITE_AUTH_MODE=proxy` in `enola-builder`).
+- `services.enola.defaultUserRoles`: Default roles passed as `ENOLA_DEFAULT_USER_ROLES` for auto-provisioned proxy users (defaults to `[ "byok" ]`).
+- `services.enola.logoutUrl`: Logout URL passed as `VITE_AUTH_LOGOUT_URL` when building `enola2ui` (defaults to `"${config.services.tinyauth-extra.appUrl}/logout"` when `services.tinyauth-extra.enable` is true, or `null` otherwise).
+- `services.enola.environment`: Additional attribute set of environment variables passed to `enola.service` (used e.g. for required startup variables `ENOLA_EMAIL_SMTP_HOST`, `ENOLA_EMAIL_SMTP_PORT`, `ENOLA_EMAIL_SMTP_SENDER`, `ENOLA_EMAIL_SMTP_PASSWORD`, and `ENOLA_SUPPORT_EMAIL`, which can use `smtp.invalid` placeholders when email is unused).
 - `services.enola.builder.enable`: Whether to enable the automated builder service and timer (defaults to `false`).
 - `services.enola.builder.calendar`: Systemd calendar schedule for the builder timer (defaults to `"hourly"`).
 
 ## Secrets
 
-Because `enola2` and `enola2ui` are private GitHub repositories, the scheduled builder requires authentication. To avoid requiring interactive hardware security keys (such as YubiKeys), the service uses `ragenix` to manage an encrypted GitHub Personal Access Token (PAT):
+1. **Reverse-Proxy Trust Boundary (`enola-origin-secret`)**:
+   - Declared via `mkSecret` in `modules/services/enola.nix`.
+   - Encrypted file: `secrets/encrypted/enola-origin-secret.age` (`mode = "0400"`, owned by `root:root`), formatted as an `EnvironmentFile` containing `ORIGIN_SECRET=<shared-secret>`.
+   - Decrypted at boot into `/run/secrets/enola-origin-secret` and loaded by both `enola.service` and `caddy.service` (systemd reads `EnvironmentFile=` as `root` before dropping privileges), with `restartTriggers` configured on both units.
+   - Caddy injects `X-Origin-Secret: {$ORIGIN_SECRET}` on proxied requests to Enola2.
 
-- Declared via `mkSecret` in `modules/services/enola.nix`.
-- Encrypted file: `secrets/encrypted/enola-github-token.age` (mode `0400`, owned by `enola-builder:enola-builder`).
-- Decrypted at boot time by titan's host key into `/run/secrets/enola-github-token`.
-- Automatically consumed by `enola-builder` via `git config url."https://x-access-token:${TOKEN}@github.com/".insteadOf` without any interactive prompts.
+2. **Private Repository Builder Token (`enola-github-token`)**:
+   - Because `enola2` and `enola2ui` are private GitHub repositories, the scheduled builder requires authentication. To avoid requiring interactive hardware security keys (such as YubiKeys), the service uses `ragenix` to manage an encrypted GitHub Personal Access Token (PAT):
+   - Declared via `mkSecret` in `modules/services/enola.nix`.
+   - Encrypted file: `secrets/encrypted/enola-github-token.age` (mode `0400`, owned by `enola-builder:enola-builder`).
+   - Decrypted at boot time by titan's host key into `/run/secrets/enola-github-token`.
+   - Automatically consumed by `enola-builder` via `git config url."https://x-access-token:${TOKEN}@github.com/".insteadOf` without any interactive prompts.
 
-To edit or set the GitHub token:
+To edit either secret:
 
 ```bash
+ragenix -e secrets/encrypted/enola-origin-secret.age
 ragenix -e secrets/encrypted/enola-github-token.age
 ```
 
