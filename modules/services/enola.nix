@@ -150,26 +150,27 @@ _: {
             WORK_DIR="/var/lib/enola-builder"
             cd "$WORK_DIR"
 
-            if [ ! -d "enola2" ]; then
-              git clone https://github.com/enola-dev/enola2.git enola2
-            fi
-            if [ ! -d "enola2ui" ]; then
-              git clone https://github.com/enola-dev/enola2ui.git enola2ui
-            fi
+            sync_repo() {
+              local dir="$1"
+              local url="$2"
+              if [ ! -d "$dir/.git" ]; then
+                rm -rf "$dir"
+                git clone "$url" "$dir"
+              fi
+              cd "$dir" || return 1
+              find .git -name '*.lock' -delete
+              git fetch --prune origin
+              # Discard any local build-generated modifications (e.g. tracked->gitignored
+              # files like src/docs-data.generated.ts) and follow origin/main cleanly.
+              git checkout -f -B main origin/main
+              # Remove stale untracked non-ignored files while preserving gitignored caches
+              # (node_modules, .direnv, .gradle, build, .turbo).
+              git clean -fd
+              direnv allow .
+            }
 
-            cd "$WORK_DIR/enola2"
-            find .git -name '*.lock' -delete
-            git fetch origin
-            git checkout main
-            git pull --ff-only origin main
-            direnv allow .
-
-            cd "$WORK_DIR/enola2ui"
-            find .git -name '*.lock' -delete
-            git fetch origin
-            git checkout main
-            git pull --ff-only origin main
-            direnv allow .
+            sync_repo "$WORK_DIR/enola2" "https://github.com/enola-dev/enola2.git"
+            sync_repo "$WORK_DIR/enola2ui" "https://github.com/enola-dev/enola2ui.git"
 
             export API_URL=${lib.escapeShellArg cfg.uiUrl}
             export VITE_AUTH_MODE=${

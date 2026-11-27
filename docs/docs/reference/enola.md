@@ -35,7 +35,7 @@ The `services.enola` module configures a systemd service to run an [Enola](https
 
 5. **Automated Scheduled Builder (`services.enola.builder.enable`)**:
    - When enabled, systemd timer `enola-builder.timer` runs periodically (`OnCalendar = "hourly"` by default).
-   - Executes `enola-builder.service`, which clones/updates `enola2` and `enola2ui`, exports `API_URL`, `VITE_AUTH_MODE` (`proxy` when `authMode = "proxy-headers"`), and `VITE_AUTH_LOGOUT_URL`, builds the fat JAR and frontend via `./scripts/deploy`, copies them to `/var/lib/enola/server/enola.jar` and `/var/lib/enola/ui/`, and restarts `enola.service`.
+   - Executes `enola-builder.service`, which clones or hard-resets `enola2` and `enola2ui` to `origin/main` and cleans untracked non-ignored files (discarding local build artifacts while preserving gitignored caches), exports `API_URL`, `VITE_AUTH_MODE` (`proxy` when `authMode = "proxy-headers"`), and `VITE_AUTH_LOGOUT_URL`, builds the fat JAR and frontend via `./scripts/deploy`, copies them to `/var/lib/enola/server/enola.jar` and `/var/lib/enola/ui/`, and restarts `enola.service`.
 
 6. **Backup Integration**:
    - Integrated with [`services.backup`](backup.md) on host `titan` to automatically back up `/var/lib/enola/data` daily to `/bardioc/services/enola`.
