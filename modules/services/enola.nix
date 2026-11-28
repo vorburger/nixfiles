@@ -134,9 +134,10 @@ _: {
             set -euo pipefail
             # Do *NOT* -x yet, to prevent token from landing in journal!
 
+            GITHUB_TOKEN_FILE="''${ENOLA_GITHUB_TOKEN_FILE:-/run/secrets/enola-github-token}"
             # Authenticate git with GitHub token secret without requiring interactive YubiKey
-            if [ -f /run/secrets/enola-github-token ]; then
-              TOKEN=$(tr -d '\n\r ' </run/secrets/enola-github-token)
+            if [ -f "$GITHUB_TOKEN_FILE" ]; then
+              TOKEN=$(tr -d '\n\r ' <"$GITHUB_TOKEN_FILE")
               export GH_TOKEN="$TOKEN"
               export GITHUB_TOKEN="$TOKEN"
               git config --global url."https://x-access-token:''${TOKEN}@github.com/".insteadOf "https://github.com/"
@@ -147,30 +148,77 @@ _: {
             git config --global gc.autoDetach false
             git config --global maintenance.autoDetach false
 
-            WORK_DIR="/var/lib/enola-builder"
+            WORK_DIR="''${ENOLA_BUILDER_WORK_DIR:-/var/lib/enola-builder}"
+            STATE_DIR="$WORK_DIR/.deploy-state"
+            ENOLA_DIR="$WORK_DIR/enola2"
+            ENOLA_UI_DIR="$WORK_DIR/enola2ui"
+            ENOLA_REPO_URL="''${ENOLA_REPO_URL:-https://github.com/enola-dev/enola2.git}"
+            ENOLA_UI_REPO_URL="''${ENOLA_UI_REPO_URL:-https://github.com/enola-dev/enola2ui.git}"
+            DEFAULT_JAR_PATH=${lib.escapeShellArg (toString cfg.jarPath)}
+            DEFAULT_UI_INDEX_PATH=${lib.escapeShellArg "${toString cfg.uiDir}/index.html"}
+            JAR_PATH="''${ENOLA_JAR_PATH:-$DEFAULT_JAR_PATH}"
+            UI_INDEX_PATH="''${ENOLA_UI_INDEX_PATH:-$DEFAULT_UI_INDEX_PATH}"
+
+            mkdir -p "$WORK_DIR" "$STATE_DIR"
             cd "$WORK_DIR"
 
             sync_repo() {
               local dir="$1"
               local url="$2"
+              local current_branch
+              local current_head
+              local target_head
+              local status_output
+
               if [ ! -d "$dir/.git" ]; then
                 rm -rf "$dir"
                 git clone "$url" "$dir"
               fi
               cd "$dir" || return 1
               find .git -name '*.lock' -delete
-              git fetch --prune origin
-              # Discard any local build-generated modifications (e.g. tracked->gitignored
-              # files like src/docs-data.generated.ts) and follow origin/main cleanly.
-              git checkout -f -B main origin/main
-              # Remove stale untracked non-ignored files while preserving gitignored caches
-              # (node_modules, .direnv, .gradle, build, .turbo).
-              git clean -fd
-              direnv allow .
+              git fetch --prune --prune-tags --tags --force origin
+
+              current_branch="$(git symbolic-ref --short -q HEAD || true)"
+              current_head="$(git rev-parse HEAD)"
+              target_head="$(git rev-parse origin/main)"
+              status_output="$(git status --porcelain)"
+
+              if [ "$current_branch" != "main" ] || [ "$current_head" != "$target_head" ] || [ -n "$status_output" ]; then
+                # Discard any local build-generated modifications (e.g. tracked->gitignored
+                # files like src/docs-data.generated.ts) and follow origin/main cleanly.
+                git checkout -f -B main origin/main
+                # Remove stale untracked non-ignored files while preserving gitignored caches
+                # (node_modules, .direnv, .gradle, build, .turbo).
+                git clean -fd
+              fi
             }
 
-            sync_repo "$WORK_DIR/enola2" "https://github.com/enola-dev/enola2.git"
-            sync_repo "$WORK_DIR/enola2ui" "https://github.com/enola-dev/enola2ui.git"
+            backend_state() {
+              local rev
+              local describe
+              rev="$(git -C "$ENOLA_DIR" rev-parse HEAD)"
+              describe="$(git -C "$ENOLA_DIR" describe --tags --always)"
+              printf 'rev=%s\ndescribe=%s\n' "$rev" "$describe"
+            }
+
+            ui_state() {
+              local rev
+              local describe
+              rev="$(git -C "$ENOLA_UI_DIR" rev-parse HEAD)"
+              describe="$(git -C "$ENOLA_UI_DIR" describe --tags --always)"
+              printf 'rev=%s\ndescribe=%s\napi_url=%s\nvite_auth_mode=%s\nvite_auth_logout_url=%s\n' \
+                "$rev" "$describe" "$API_URL" "$VITE_AUTH_MODE" "$VITE_AUTH_LOGOUT_URL"
+            }
+
+            write_state() {
+              local file="$1"
+              local content="$2"
+              printf '%s\n' "$content" >"$file.tmp"
+              mv -f "$file.tmp" "$file"
+            }
+
+            sync_repo "$ENOLA_DIR" "$ENOLA_REPO_URL"
+            sync_repo "$ENOLA_UI_DIR" "$ENOLA_UI_REPO_URL"
 
             export API_URL=${lib.escapeShellArg cfg.uiUrl}
             export VITE_AUTH_MODE=${
@@ -180,8 +228,49 @@ _: {
               lib.escapeShellArg (if cfg.logoutUrl != null then cfg.logoutUrl else "")
             }
 
-            cd "$WORK_DIR/enola2"
-            ./scripts/deploy
+            BACKEND_STATE_FILE="$STATE_DIR/backend.state"
+            UI_STATE_FILE="$STATE_DIR/ui.state"
+
+            CURRENT_BACKEND_STATE="$(backend_state)"
+            CURRENT_UI_STATE="$(ui_state)"
+            LAST_BACKEND_STATE="$(cat "$BACKEND_STATE_FILE" 2>/dev/null || true)"
+            LAST_UI_STATE="$(cat "$UI_STATE_FILE" 2>/dev/null || true)"
+
+            NEED_BACKEND=0
+            NEED_UI=0
+
+            if [ "''${FORCE_DEPLOY:-0}" = "1" ]; then
+              NEED_BACKEND=1
+              NEED_UI=1
+            else
+              if [ ! -f "$JAR_PATH" ] || [ "$CURRENT_BACKEND_STATE" != "$LAST_BACKEND_STATE" ]; then
+                NEED_BACKEND=1
+              fi
+              if [ ! -f "$UI_INDEX_PATH" ] || [ "$CURRENT_UI_STATE" != "$LAST_UI_STATE" ]; then
+                NEED_UI=1
+              fi
+            fi
+
+            if [ "$NEED_BACKEND" -eq 0 ] && [ "$NEED_UI" -eq 0 ]; then
+              echo "enola-builder: No git or config changes in enola2 or enola2ui; skipping build and deploy."
+              exit 0
+            fi
+
+            (cd "$ENOLA_DIR" && direnv allow .)
+            cd "$ENOLA_DIR"
+
+            if [ "$NEED_UI" -eq 0 ]; then
+              echo "enola-builder: Only enola2 changed; building backend only and skipping enola2ui."
+              # Passing a non-directory UI_DIR makes enola2/scripts/deploy skip the UI build.
+              UI_DIR=/dev/null ./scripts/deploy
+              write_state "$BACKEND_STATE_FILE" "$(backend_state)"
+            else
+              echo "enola-builder: Changes detected (backend=$NEED_BACKEND, ui=$NEED_UI); running ./scripts/deploy."
+              (cd "$ENOLA_UI_DIR" && direnv allow .)
+              ./scripts/deploy
+              write_state "$BACKEND_STATE_FILE" "$(backend_state)"
+              write_state "$UI_STATE_FILE" "$(ui_state)"
+            fi
           '';
         };
       in
@@ -279,7 +368,6 @@ _: {
             Group = "enola-builder";
             WorkingDirectory = "/var/lib/enola-builder";
             ExecStart = "${builderScript}/bin/enola-builder-run";
-            ExecStartPost = "+${pkgs.systemd}/bin/systemctl try-restart enola.service";
           };
         };
 

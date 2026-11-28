@@ -35,7 +35,11 @@ The `services.enola` module configures a systemd service to run an [Enola](https
 
 5. **Automated Scheduled Builder (`services.enola.builder.enable`)**:
    - When enabled, systemd timer `enola-builder.timer` runs periodically (`OnCalendar = "hourly"` by default).
-   - Executes `enola-builder.service`, which clones or hard-resets `enola2` and `enola2ui` to `origin/main` and cleans untracked non-ignored files (discarding local build artifacts while preserving gitignored caches), exports `API_URL`, `VITE_AUTH_MODE` (`proxy` when `authMode = "proxy-headers"`), and `VITE_AUTH_LOGOUT_URL`, builds the fat JAR and frontend via `./scripts/deploy`, copies them to `/var/lib/enola/server/enola.jar` and `/var/lib/enola/ui/`, and restarts `enola.service`.
+   - Executes `enola-builder.service`, which fetches `enola2` and `enola2ui` (including tags) and resets local checkouts to `origin/main` (discarding local build artifacts while preserving gitignored caches) only when needed, and exports `API_URL`, `VITE_AUTH_MODE` (`proxy` when `authMode = "proxy-headers"`), and `VITE_AUTH_LOGOUT_URL`.
+   - Tracks the last successfully deployed git revision (`HEAD` and `git describe --tags --always`) and UI build-time config (`API_URL`, `VITE_AUTH_MODE`, `VITE_AUTH_LOGOUT_URL`) in `/var/lib/enola-builder/.deploy-state/` (`backend.state` and `ui.state`):
+     - When neither repository nor UI build-time config has changed and both deployed artifacts (`/var/lib/enola/server/enola.jar` and `/var/lib/enola/ui/index.html`) exist, it skips `./scripts/deploy` and does not restart `enola.service`.
+     - When only `enola2` has changed, it invokes `UI_DIR=/dev/null ./scripts/deploy` to rebuild and deploy only the backend JAR and restart `enola.service`, skipping the `enola2ui` build.
+     - When `enola2ui` (or UI build-time config) has changed, it runs `./scripts/deploy` to rebuild and deploy the frontend (while Gradle's incremental cache skips recompiling unchanged backend code) and restarts `enola.service`.
 
 6. **Backup Integration**:
    - Integrated with [`services.backup`](backup.md) on host `titan` to automatically back up `/var/lib/enola/data` daily to `/bardioc/services/enola`.
@@ -133,4 +137,11 @@ Trigger a manual run of the builder service:
 ```bash
 sudo systemctl start enola-builder.service
 journalctl -u enola-builder -f
+```
+
+Force a full rebuild even when git has not changed:
+
+```bash
+sudo rm -rf /var/lib/enola-builder/.deploy-state
+sudo systemctl start enola-builder.service
 ```
