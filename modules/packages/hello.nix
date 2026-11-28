@@ -5,6 +5,10 @@ mkSecret {
   name = "hello";
   moduleName = "hello";
   mode = "0444";
+  hosts = [
+    "ixo"
+    "titan"
+  ];
 }
 // {
   perSystem =

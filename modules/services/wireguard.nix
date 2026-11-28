@@ -3,23 +3,17 @@ let
   inherit (import ../../lib/mk-service.nix) mkService;
   network = import ../../lib/homelab-network.nix;
 
-  # Hardware admin keys capable of decrypting secrets on either machine
-  adminRecipients = recipients: [
-    recipients.portable-yubikey-9599730
-    recipients.titan-yubikey-10300902
-  ];
-
   # Strict per-host secret rules: titan's host key cannot decrypt ixo's secret and vice versa
   secretTitan = mkSecret {
     name = "wireguard-titan";
     moduleName = "_wireguard_titan";
-    publicKeys = recipients: [ recipients.titan ] ++ adminRecipients recipients;
+    hosts = [ "titan" ];
   };
 
   secretIxo = mkSecret {
     name = "wireguard-ixo";
     moduleName = "_wireguard_ixo";
-    publicKeys = recipients: [ recipients.ixo ] ++ adminRecipients recipients;
+    hosts = [ "ixo" ];
   };
 in
 _: {

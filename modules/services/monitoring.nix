@@ -6,6 +6,7 @@ let
     moduleName = "monitoring";
     mode = "0440";
     group = "grafana";
+    hosts = [ "titan" ];
   };
 in
 { lib, ... }:

@@ -4,6 +4,7 @@ let
   secret = mkSecret {
     name = "tinyauth-env";
     moduleName = "tinyauth-extra";
+    hosts = [ "titan" ];
   };
 in
 { lib, ... }:

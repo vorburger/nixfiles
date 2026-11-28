@@ -7,6 +7,7 @@ let
     mode = "0400";
     owner = "caddy";
     group = "caddy";
+    hosts = [ "titan" ];
   };
 in
 { lib, ... }:

@@ -27,7 +27,7 @@
 
 - **Secrets Management**:
   - Never put API keys, passwords, or tokens directly in Nix files, system files, or unencrypted `.env` files in state directories.
-  - Always use `mkSecret` (from `../../lib/mk-secret.nix`) in the service module to manage secrets encrypted with `ragenix` (`secrets/encrypted/<name>.age`).
+  - Always use `mkSecret` (from `../../lib/mk-secret.nix`) in the service module to manage secrets encrypted with `ragenix` (`secrets/encrypted/<name>.age`), explicitly specifying `hosts = [ "<host>" ];` (e.g. `hosts = [ "titan" ];`) so secrets are encrypted only to the host(s) that run the service plus hardware admin keys.
   - Merge the secret into the service module so that `age.secrets.<name>` is only enabled when `services.<name>.enable = true`.
   - Pass secrets to services using the runtime decrypted path at `/run/secrets/<name>`.
 

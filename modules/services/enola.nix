@@ -7,6 +7,7 @@ let
     mode = "0400";
     owner = "enola-builder";
     group = "enola-builder";
+    hosts = [ "titan" ];
   };
   secretOrigin = mkSecret {
     name = "enola-origin-secret";
@@ -14,6 +15,7 @@ let
     mode = "0400";
     owner = "root";
     group = "root";
+    hosts = [ "titan" ];
   };
 in
 _: {

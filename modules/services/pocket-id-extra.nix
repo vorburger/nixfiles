@@ -4,6 +4,7 @@ let
   secret = mkSecret {
     name = "pocket-id-encryption-key";
     moduleName = "pocket-id-extra";
+    hosts = [ "titan" ];
   };
 in
 { lib, ... }:

@@ -5,12 +5,20 @@ let
     moduleName = "antigravity";
     owner = "vorburger";
     mode = "0400";
+    hosts = [
+      "ixo"
+      "titan"
+    ];
   };
   secretCloudSeo = mkSecret {
     name = "cloud-seo";
     moduleName = "antigravity";
     owner = "vorburger";
     mode = "0400";
+    hosts = [
+      "ixo"
+      "titan"
+    ];
   };
 in
 { lib, ... }:

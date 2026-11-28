@@ -13,9 +13,9 @@ For lower-level commands and key generation details for `rage`, TPM, and YubiKey
 3. **Automatic Identity Provisioning**: Decryption identity handles (YubiKey and host-specific TPM handle stubs) are stored in `secrets/identities.nix` and automatically deployed to `~/.config/age/identities` on every NixOS system during activation.
 4. **Host Filtering & Identity Ordering**: Host-specific identity handles (`<host>-*`, e.g. `ixo-tpm` or `titan-yubikey-10300902`) are deployed _only_ to their matching host, avoiding unnecessary plugin errors or prompts. Portable identities (`portable-yubikey-*`) are deployed to all hosts, but placed AFTER host-specific ones in `~/.config/age/identities`.
 5. **Machine-Readable Keys**: Keys are named (`portable-yubikey-9599730`, `ixo-tpm`, `ixo`, etc.) in `secrets/identities.nix` and `secrets/recipients.nix`, allowing structured key management.
-6. **Forever Access (Multi-Recipient Encryption)**: To prevent loss of access if a machine disk is lost or reinstalled (invalidating `/etc/ssh/ssh_host_ed25519_key`), every secret file is encrypted to **both**:
-   - **Host Keys**: Raw OpenSSH host public key strings (`ssh-ed25519 AAAAC3...`) from `/etc/ssh/ssh_host_ed25519_key.pub` for unattended system boot decryption.
-   - **Master / Admin Keys**: Your personal YubiKey address (`age1yubikey...`) or personal TPM public key.
+6. **Per-Host Least Privilege & Forever Access (Multi-Recipient Encryption)**: Every secret explicitly declares `hosts = [ ... ]` in `mkSecret` so a compromised or stolen workstation cannot decrypt server-only secrets, while preventing lock-out if a machine disk is wiped or reinstalled (invalidating `/etc/ssh/ssh_host_ed25519_key`). Each `.age` file is encrypted to **only**:
+   - **Target Host Keys**: Raw OpenSSH host public keys (`ssh-ed25519 AAAAC3...`) from `/etc/ssh/ssh_host_ed25519_key.pub` (and any `<host>-*` hardware identities such as `<host>-tpm`) for the specific host(s) listed in `hosts`.
+   - **Master / Admin Hardware Keys**: All `portable-*` identities and YubiKey addresses (`age1yubikey1...`), allowing interactive administration and `ragenix --rekey` from your hardware tokens.
 
 ---
 
@@ -54,10 +54,14 @@ mkSecret {
   name = "hello";
   moduleName = "hello";
   mode = "0444";
+  hosts = [
+    "ixo"
+    "titan"
+  ];
 }
 ```
 
-When evaluated by `ragenix`, `secrets/rules.nix` imports `recipients.nix` and merges all secret recipient rules (defaulting to encrypting to all `recipients`).
+When evaluated by `ragenix`, `secrets/rules.nix` imports `recipients.nix` and merges all secret recipient rules, scoping each `.age` file strictly to the declared `hosts` plus admin hardware keys.
 
 In addition, `modules/tools/secrets.nix` declares `options.flake.secretRules` in flake-parts so that all secret rules across modules are automatically merged into the unified `secretRules` flake output during flake evaluation and checks.
 
@@ -211,6 +215,7 @@ let
     moduleName = "monitoring";
     mode = "0440";
     group = "grafana";
+    hosts = [ "titan" ];
   };
 in
 { lib, ... }:
