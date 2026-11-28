@@ -23,6 +23,16 @@ in
           default = 7070;
           description = "Local backend dev server port.";
         };
+        demoHostName = lib.mkOption {
+          type = lib.types.str;
+          default = "enola2-demo-dev.home.vorburger.ch";
+          description = "Caddy virtual host for local Enola2 demo site development.";
+        };
+        demoPort = lib.mkOption {
+          type = lib.types.port;
+          default = 3002;
+          description = "Local demo site dev server port.";
+        };
         requireAuth = lib.mkOption {
           type = lib.types.bool;
           default = true;
@@ -47,16 +57,28 @@ in
           }
         ];
 
-        services.caddy.virtualHosts.${cfg.hostName}.extraConfig =
-          if cfg.requireAuth then
-            ''
-              route {
-                import strip_remote_headers
-                forward_auth ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port} {
-                  uri /api/auth/caddy
-                  header_up -Authorization
-                  copy_headers Remote-User Remote-Name Remote-Email Remote-Sub
+        services.caddy.virtualHosts = {
+          ${cfg.hostName}.extraConfig =
+            if cfg.requireAuth then
+              ''
+                route {
+                  import strip_remote_headers
+                  forward_auth ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port} {
+                    uri /api/auth/caddy
+                    header_up -Authorization
+                    copy_headers Remote-User Remote-Name Remote-Email Remote-Sub
+                  }
+                  @enola_backend path /v1/* /widget/* /ws
+                  handle @enola_backend {
+                    reverse_proxy 127.0.0.1:${toString cfg.apiPort}
+                  }
+                  handle {
+                    reverse_proxy 127.0.0.1:${toString cfg.uiPort}
+                  }
                 }
+              ''
+            else
+              ''
                 @enola_backend path /v1/* /widget/* /ws
                 handle @enola_backend {
                   reverse_proxy 127.0.0.1:${toString cfg.apiPort}
@@ -64,18 +86,46 @@ in
                 handle {
                   reverse_proxy 127.0.0.1:${toString cfg.uiPort}
                 }
-              }
-            ''
-          else
-            ''
-              @enola_backend path /v1/* /widget/* /ws
-              handle @enola_backend {
-                reverse_proxy 127.0.0.1:${toString cfg.apiPort}
-              }
-              handle {
-                reverse_proxy 127.0.0.1:${toString cfg.uiPort}
-              }
-            '';
+              '';
+
+          ${cfg.demoHostName}.extraConfig =
+            if cfg.requireAuth then
+              ''
+                route {
+                  import strip_remote_headers
+                  forward_auth ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port} {
+                    uri /api/auth/caddy
+                    header_up -Authorization
+                    copy_headers Remote-User Remote-Name Remote-Email Remote-Sub
+                  }
+                  @enola_backend path /v1/* /widget/* /ws
+                  handle @enola_backend {
+                    reverse_proxy 127.0.0.1:${toString cfg.apiPort}
+                  }
+                  @enola_ui path /widget.js /widget /demos/* /src/* /components/* /lib/* /@* /node_modules/* /assets/* /favicon* /images/*
+                  handle @enola_ui {
+                    reverse_proxy 127.0.0.1:${toString cfg.uiPort}
+                  }
+                  handle {
+                    reverse_proxy 127.0.0.1:${toString cfg.demoPort}
+                  }
+                }
+              ''
+            else
+              ''
+                @enola_backend path /v1/* /widget/* /ws
+                handle @enola_backend {
+                  reverse_proxy 127.0.0.1:${toString cfg.apiPort}
+                }
+                @enola_ui path /widget.js /widget /demos/* /src/* /components/* /lib/* /@* /node_modules/* /assets/* /favicon* /images/*
+                handle @enola_ui {
+                  reverse_proxy 127.0.0.1:${toString cfg.uiPort}
+                }
+                handle {
+                  reverse_proxy 127.0.0.1:${toString cfg.demoPort}
+                }
+              '';
+        };
       };
   };
 }

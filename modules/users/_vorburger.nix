@@ -27,6 +27,7 @@
           forwardAgent = "yes";
           localForward = [
             "3000 localhost:3000" # enola2ui
+            "3002 localhost:3002" # enola2ui demo-site
             "8787 localhost:8787" # Cloudflare Worker (Widget Proxy)
             "7070 localhost:7070" # enola2 back-end REST API
             "9090 localhost:9090" # Firestore Emulator UI
