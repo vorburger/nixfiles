@@ -73,7 +73,9 @@ in
                     reverse_proxy 127.0.0.1:${toString cfg.apiPort}
                   }
                   handle {
-                    reverse_proxy 127.0.0.1:${toString cfg.uiPort}
+                    reverse_proxy 127.0.0.1:${toString cfg.uiPort} {
+                      header_up X-Demo-Site-Origin https://${cfg.demoHostName}
+                    }
                   }
                 }
               ''
@@ -84,7 +86,9 @@ in
                   reverse_proxy 127.0.0.1:${toString cfg.apiPort}
                 }
                 handle {
-                  reverse_proxy 127.0.0.1:${toString cfg.uiPort}
+                  reverse_proxy 127.0.0.1:${toString cfg.uiPort} {
+                    header_up X-Demo-Site-Origin https://${cfg.demoHostName}
+                  }
                 }
               '';
 
@@ -107,7 +111,9 @@ in
                     reverse_proxy 127.0.0.1:${toString cfg.uiPort}
                   }
                   handle {
-                    reverse_proxy 127.0.0.1:${toString cfg.demoPort}
+                    reverse_proxy 127.0.0.1:${toString cfg.demoPort} {
+                      header_up X-UI-Origin https://${cfg.hostName}
+                    }
                   }
                 }
               ''
@@ -122,7 +128,9 @@ in
                   reverse_proxy 127.0.0.1:${toString cfg.uiPort}
                 }
                 handle {
-                  reverse_proxy 127.0.0.1:${toString cfg.demoPort}
+                  reverse_proxy 127.0.0.1:${toString cfg.demoPort} {
+                    header_up X-UI-Origin https://${cfg.hostName}
+                  }
                 }
               '';
         };

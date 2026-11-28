@@ -14,8 +14,8 @@ Unlike [`services.enola`](enola.md) (`https://vaish.home.vorburger.ch`), which m
 
 1. **Same-Origin HTTPS Routing**:
    - Caddy obtains Let's Encrypt certificates via DNS-01 (`*.home.vorburger.ch`) and terminates TLS on port `443`.
-   - On `enola2-dev.home.vorburger.ch`, `/v1/*`, `/widget/*`, and `/ws` are proxied to `127.0.0.1:7070` (`apiPort`), and all other requests (including WebSocket upgrades) go to `127.0.0.1:3000` (`uiPort`).
-   - On `enola2-demo-dev.home.vorburger.ch`, `/v1/*`, `/widget/*`, and `/ws` go to `127.0.0.1:7070` (`apiPort`), widget and Vite dev assets (`/widget.js`, `/widget`, `/demos/*`, `/src/*`, `/components/*`, `/lib/*`, `/@*`, `/node_modules/*`, `/assets/*`, `/favicon*`, `/images/*`) go to `127.0.0.1:3000` (`uiPort`), and demo site pages go to `127.0.0.1:3002` (`demoPort`).
+   - On `enola2-dev.home.vorburger.ch`, `/v1/*`, `/widget/*`, and `/ws` are proxied to `127.0.0.1:7070` (`apiPort`), and all other requests (including WebSocket upgrades) go to `127.0.0.1:3000` (`uiPort`) with `X-Demo-Site-Origin: https://<demoHostName>` set for local cross-linking.
+   - On `enola2-demo-dev.home.vorburger.ch`, `/v1/*`, `/widget/*`, and `/ws` go to `127.0.0.1:7070` (`apiPort`), widget and Vite dev assets (`/widget.js`, `/widget`, `/demos/*`, `/src/*`, `/components/*`, `/lib/*`, `/@*`, `/node_modules/*`, `/assets/*`, `/favicon*`, `/images/*`) go to `127.0.0.1:3000` (`uiPort`), and demo site pages go to `127.0.0.1:3002` (`demoPort`) with `X-UI-Origin: https://<hostName>` set for local cross-linking.
    - Because access goes through Caddy over HTTPS (`80`/`443`), it works across home WiFi and [WireGuard](wireguard.md) (including restricted peers permitted only ports `80`/`443`) without exposing development ports directly.
 
 2. **Passkey SSO Protection (`requireAuth = true`)**:
