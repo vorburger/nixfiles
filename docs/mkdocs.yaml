@@ -47,6 +47,7 @@ nav:
       - reference/sso.md
       - reference/wireguard.md
       - reference/enola.md
+      - reference/enola2-dev.md
       - reference/ollama.md
       - reference/podman.md
       - reference/nixarr.md

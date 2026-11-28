@@ -52,6 +52,7 @@ mkHost {
             ENOLA_SUPPORT_EMAIL = "support@vaish.home.vorburger.ch";
           };
         };
+        services.enola2-dev.enable = true;
         services.podman-extra.enable = true;
         services.vsc-tunnel.enable = true;
         services.wireguard = {

@@ -41,6 +41,7 @@
     self.nixosModules.nixarr
     self.nixosModules.nix-ld
     self.nixosModules.enola
+    self.nixosModules.enola2-dev
     self.nixosModules.wireguard
     self.nixosModules.vsc-tunnel
     self.nixosModules.openscreen
@@ -56,6 +57,7 @@
   services.zram.enable = lib.mkDefault false;
   services.hello.enable = lib.mkDefault false;
   services.enola.enable = lib.mkDefault false;
+  services.enola2-dev.enable = lib.mkDefault false;
   services.wireguard.enable = lib.mkDefault false;
   services.metrics-exporter.enable = lib.mkDefault true;
   services.nixarr.enable = lib.mkDefault false;
