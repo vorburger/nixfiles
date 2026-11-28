@@ -19,7 +19,7 @@ Unlike [`services.enola`](enola.md) (`https://vaish.home.vorburger.ch`), which m
 
 2. **Passkey SSO Protection (`requireAuth = true`)**:
    - By default, the virtual host is gated by Tinyauth + Pocket ID Passkey SSO ([sso.md](sso.md)) inside a Caddy `route { ... }` block.
-   - `import strip_remote_headers` removes any client-supplied `Remote-*` headers before `forward_auth` validates the Tinyauth session cookie (`127.0.0.1:3030`) and copies verified `Remote-*` identity headers upstream.
+   - `import strip_remote_headers` removes any client-supplied `Remote-*` headers before `forward_auth` validates the Tinyauth session cookie (`127.0.0.1:3030`) and copies verified `Remote-User`, `Remote-Name`, `Remote-Email`, and `Remote-Sub` identity headers upstream (omitting `Remote-Groups`, which is stripped by `strip_remote_headers`).
    - `header_up -Authorization` is applied on the `forward_auth` sub-request so upstream `Authorization` headers do not collide with Tinyauth while still passing through untouched to the local backend.
    - NixOS assertions fail evaluation if `services.caddy-extra.enable` is `false`, or if `requireAuth = true` while `services.tinyauth-extra.enable` is `false`.
 

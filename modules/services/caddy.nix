@@ -109,6 +109,7 @@ lib.recursiveUpdate secret {
                           handle @enola_backend {
                             reverse_proxy 127.0.0.1:${toString config.services.enola.port} {
                               header_up X-Origin-Secret {$ORIGIN_SECRET}
+                              header_up -Remote-Groups
                             }
                           }
                           handle {

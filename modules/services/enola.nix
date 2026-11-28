@@ -78,11 +78,6 @@ _: {
           default = "proxy-headers";
           description = "Authentication mode passed as ENOLA_AUTH_MODE (proxy-headers maps to VITE_AUTH_MODE=proxy in enola-builder).";
         };
-        defaultUserRoles = lib.mkOption {
-          type = lib.types.listOf lib.types.str;
-          default = [ "byok" ];
-          description = "Default roles assigned to newly auto-provisioned users in proxy-headers mode via ENOLA_DEFAULT_USER_ROLES.";
-        };
         logoutUrl = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default =
@@ -330,9 +325,6 @@ _: {
           environment = {
             ENOLA_AUTH_MODE = cfg.authMode;
             UI_URL = cfg.uiUrl;
-          }
-          // lib.optionalAttrs (cfg.defaultUserRoles != [ ]) {
-            ENOLA_DEFAULT_USER_ROLES = lib.concatStringsSep "," cfg.defaultUserRoles;
           }
           // cfg.environment;
           serviceConfig = {

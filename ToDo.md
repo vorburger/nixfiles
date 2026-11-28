@@ -1,5 +1,11 @@
 # ToDo
 
+1. Secrets & homelab security hardening (`ragenix` / `secrets/encrypted/*.age`):
+   - Consider WireGuard `presharedKeyFile` (PSK) for post-quantum tunnel protection or moving `secrets/encrypted/*.age` into a private flake input.
+   - Ensure `/` (where `/etc/ssh/ssh_host_ed25519_key` resides), not only `/home`, is LUKS-encrypted on portable laptops like `ixo`.
+   - Gate remaining Caddy virtual hosts (`vorbflix`, `seerr`) behind `(homelab_auth)` in `modules/services/caddy.nix`
+   - Set 90–365 day expiration and minimal scopes (fine-grained read-only PAT for `enola-github-token.age`) on GitHub PATs (`github-mcp-pat.age`, `enola-github-token.age`), and rotate GCP Service Account JSON keys (`caddy-gcp-sa.age`, `cloud-seo.age`) annually.
+
 1. https://wiki.nixos.org/wiki/Stalwart for https://stalw.art (https://github.com/stalwartlabs/stalwart) as per https://jmap.io/software (or https://james.apache.org) [NOT https://nixos-mailserver.readthedocs.io, as no JMAP]
 
 1. Enabled Email Sending, for zfs-extra.nix

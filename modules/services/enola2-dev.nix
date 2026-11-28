@@ -55,7 +55,7 @@ in
                 forward_auth ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port} {
                   uri /api/auth/caddy
                   header_up -Authorization
-                  copy_headers Remote-User Remote-Name Remote-Email Remote-Groups Remote-Sub
+                  copy_headers Remote-User Remote-Name Remote-Email Remote-Sub
                 }
                 @enola_backend path /v1/* /widget/* /ws
                 handle @enola_backend {
