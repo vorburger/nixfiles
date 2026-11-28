@@ -27,7 +27,7 @@
 
   # Host SSH Public Keys (OpenSSH format)
   hostKeys = {
-    ixo = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPobJWkfYiOfQ/dfIz6HYY9LooERxuxXBQGE+oBxQpPH";
+    ixo = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPk9YxDtBPN69tNapVoq5tmPb0Nmyj6+i9ZE+psAd1FU";
     titan = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDaWEMW3J3uusXtUhvzd/enp8bhb+U0QpbZeobkcJOnb";
   };
 }
