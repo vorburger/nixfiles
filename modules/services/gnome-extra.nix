@@ -25,7 +25,7 @@ in
 
           if [ "$IS_GRAPHICAL" = "true" ] && { [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ]; }; then
             if echo "$PROMPT" | grep -iqE "passphrase|password|pin"; then
-              exec ${pkgs.zenity}/bin/zenity --password --title="SSH Authentication" --prompt="$PROMPT"
+              exec ${pkgs.zenity}/bin/zenity --entry --hide-text --title="SSH Authentication" --text="$PROMPT"
             elif echo "$PROMPT" | grep -iqE "yes/no"; then
               if ${pkgs.zenity}/bin/zenity --question --title="SSH Confirmation" --text="$PROMPT" --ok-label="Allow" --cancel-label="Deny"; then
                 echo "yes"
