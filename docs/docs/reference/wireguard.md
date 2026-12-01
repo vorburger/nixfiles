@@ -2,8 +2,6 @@
 
 This document describes the WireGuard VPN mesh architecture in `nixfiles` implemented by `modules/services/wireguard.nix` and configured centrally via `lib/homelab-network.nix`.
 
----
-
 ## Central Network Configuration (`lib/homelab-network.nix`)
 
 To prevent hardcoding IP addresses, public keys, and host roles across multiple Nix files, all network topology parameters are centralized in `lib/homelab-network.nix`.
@@ -51,8 +49,6 @@ Both `modules/services/wireguard.nix` and individual host configurations import 
 }
 ```
 
----
-
 ## Architecture & Topology
 
 The WireGuard network forms a hub-and-spoke mesh topology where `titan` acts as the central VPN server/router, and workstations, laptops, and mobile devices connect as clients.
@@ -97,8 +93,6 @@ The network operates as a native **dual-stack** mesh:
 - **Dynamic Endpoint Refresh**: Client peers are configured with `dynamicEndpointRefreshSeconds = 300` to automatically re-resolve DynDNS if the home IP address changes.
 - **Persistent Keepalive**: Clients send keepalives every 25 seconds (`persistentKeepalive = 25`) to keep stateful NAT firewalls open.
 
----
-
 ## Remote Routing & Subnet Collision Avoidance
 
 Public DNS resolves `*.home.vorburger.ch` (such as `vorbflix.home.vorburger.ch`) to Titan's LAN IP `192.168.1.99`.
@@ -125,8 +119,6 @@ Because a `/32` host route has the highest specificity in CIDR routing:
 2. The rest of the local `192.168.1.x` subnet on the remote WiFi remains completely untouched, eliminating routing collisions.
 3. Direct WireGuard IPs (`10.25.75.1` and `fd25:75::1`) are always available as collision-free alternatives.
 
----
-
 ## Role-Based Firewall Access Control
 
 Rather than blanket-trusting all WireGuard traffic, Titan enforces **role-based packet filtering** on `wg0` across both local access (`INPUT`) and transit forwarding (`FORWARD`):
@@ -138,8 +130,6 @@ Rather than blanket-trusting all WireGuard traffic, Titan enforces **role-based 
 2. **Inter-Host Forwarding & Transit Isolation (`FORWARD` Chain on Titan)**:
    - **Trusted Admin Workstations (`ixo`)**: Permitted to route transit traffic through Titan to other WireGuard clients or LAN devices.
    - **Restricted Media Clients (`tablet`)**: Transit and inter-client routing is strictly blocked (`ip46tables -A nixos-wg-fwd -j DROP`, jumped to from `FORWARD -i wg0`). Untrusted clients can **never** route through Titan to reach other peers (like `ixo`) or local LAN devices.
-
----
 
 ## Secrets Management & Host Isolation
 
@@ -156,7 +146,14 @@ Private keys are managed with `ragenix` per [Secrets Management](secrets.md).
   - WireGuard is asymmetric cryptography (Curve25519). A peer **never** shares its private key with the server—`titan` only needs each client's `publicKey` in `lib/homelab-network.nix`.
   - Non-NixOS Linux clients (Fedora) and mobile clients (Android, iOS) store their private key locally (in NetworkManager, `/etc/wireguard/wg0.conf`, or the mobile OS keystore). Therefore, external client private keys are **never** added to `ragenix` or shared with Titan.
 
----
+## NixOS Client
+
+NixOS-based `role = "client"` laptops or workstations _"just work"._
+
+The WireGuard Tunnel VPN connection is managed by the `wireguard-wg0` systemd service.
+
+It does not appear in GNOME's Settings → Network → VPN and the top-right Quick Settings VPN toggle
+(because that's based on _NetworkManager_ which is not used on NixOS clients; contrary to below).
 
 ## Adding a Non-NixOS (Fedora) Linux Client
 
@@ -299,8 +296,6 @@ ssh -o ConnectTimeout=3 root@10.25.75.1
 ping -c 2 -W 2 10.25.75.2
 ```
 
----
-
 ## Adding Mobile Clients (e.g. Android Tablet)
 
 To onboard a mobile client (such as an Android tablet) using the WireGuard Android client's **Scan from QR code** feature:
@@ -369,8 +364,6 @@ To onboard a mobile client (such as an Android tablet) using the WireGuard Andro
    4. Point the tablet camera at the QR code displayed in the terminal.
    5. Enter a tunnel name (e.g., `homelab` or `titan`) and tap **Create Tunnel**.
    6. Toggle the tunnel switch on to connect and test browsing to `http://vorbflix.home.vorburger.ch`.
-
----
 
 ## Diagnostics & Verification
 
