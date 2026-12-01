@@ -1,19 +1,61 @@
+# Uses workflow_run instead of pull_request_target because GitHub blocks
+# pull_request_target by default in public repositories (as of Dec 2, 2026):
+# https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target
 name: Dependabot Auto-Merge
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["nixbuild.net"]
+    types: [completed]
 permissions:
   contents: write
   pull-requests: write
 jobs:
   dependabot-auto-merge:
     runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]'
+    if: >-
+      github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'dependabot/') && (github.event.workflow_run.actor.login == 'dependabot[bot]' || github.event.workflow_run.actor.login == github.repository_owner)
     steps:
-      - name: Approve and Enable auto-merge for Dependabot PRs
-        run: |
-          gh pr review --approve "$PR_URL"
-          gh pr merge --auto --rebase "$PR_URL"
+      - name: Approve and merge Dependabot PR
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$PR_NUMBER" ]; then
+            PR_NUMBER="$(gh pr list --state open --head "$HEAD_BRANCH" --json number --jq '.[0].number // empty')"
+          fi
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No open PR found for branch $HEAD_BRANCH"
+            exit 0
+          fi
+
+          # Authoritatively verify PR metadata via REST API (never trust branch name alone)
+          PR_JSON="$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")"
+          PR_STATE="$(jq -r '.state' <<< "$PR_JSON")"
+          PR_AUTHOR="$(jq -r '.user.login' <<< "$PR_JSON")"
+          PR_HEAD_REPO="$(jq -r '.head.repo.full_name' <<< "$PR_JSON")"
+          PR_HEAD_SHA="$(jq -r '.head.sha' <<< "$PR_JSON")"
+          PR_BASE_REF="$(jq -r '.base.ref' <<< "$PR_JSON")"
+
+          if [ "$PR_STATE" != "open" ] || [ "$PR_AUTHOR" != "dependabot[bot]" ] || [ "$PR_HEAD_REPO" != "$GH_REPO" ] || [ "$PR_BASE_REF" != "main" ]; then
+            echo "Skipping PR #$PR_NUMBER (state=$PR_STATE, author=$PR_AUTHOR, head_repo=$PR_HEAD_REPO, base=$PR_BASE_REF)"
+            exit 0
+          fi
+          if [ "$PR_HEAD_SHA" != "$HEAD_SHA" ]; then
+            echo "Skipping PR #$PR_NUMBER: head SHA ($PR_HEAD_SHA) no longer matches tested SHA ($HEAD_SHA)"
+            exit 0
+          fi
+
+          gh pr review --approve "$PR_NUMBER"
+
+          MERGE_STATE="$(gh pr view "$PR_NUMBER" --json mergeStateStatus --jq '.mergeStateStatus')"
+          if [ "$MERGE_STATE" = "CLEAN" ]; then
+            gh pr merge --rebase --match-head-commit "$HEAD_SHA" "$PR_NUMBER"
+          else
+            gh pr merge --auto --rebase --match-head-commit "$HEAD_SHA" "$PR_NUMBER" \
+              || gh pr merge --rebase --match-head-commit "$HEAD_SHA" "$PR_NUMBER"
+          fi
