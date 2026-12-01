@@ -49,7 +49,7 @@
       role = "client";
       wireguardIpv4 = "10.25.75.5";
       wireguardIpv6 = "fd25:75::5";
-      publicKey = "TVhgxXSeLTOThCQTfqYvB7EvRNBDMD7SvxNngcFhiE8=";
+      publicKey = "Hsz82onhEdFx+pL0j04oGNrssHagADuWGfveq5OiDAc=";
       trusted = true;
     };
 
