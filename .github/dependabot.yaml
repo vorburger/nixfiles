@@ -4,8 +4,24 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
+      exclude:
+        - "aifiles"
+        - "vorburger-dotfiles"
+    groups:
+      nixos-unstable:
+        patterns:
+          - "nixpkgs"
+          - "home-manager"
+      nixos-stable:
+        patterns:
+          - "nixpkgs-stable"
+          - "home-manager-stable"
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
