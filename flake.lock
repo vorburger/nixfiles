@@ -420,11 +420,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1794658378,
-        "narHash": "sha256-IoFQ786j3aJ21HZYfJ2ZdV1I+t0+aSuf/OUJwdFIDGM=",
+        "lastModified": 1795469175,
+        "narHash": "sha256-t3Zzis606arNvYOtogxOhaE34QJxf94OXTH9YL4Hu0Y=",
         "owner": "getopenscreen",
         "repo": "openscreen",
-        "rev": "b29a54350ecb38dd734342cad70ea4f667ee2a4c",
+        "rev": "2b65ea937184de88b6c2a0ccf6e54400c950b10e",
         "type": "github"
       },
       "original": {
