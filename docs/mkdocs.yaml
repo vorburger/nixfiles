@@ -1,5 +1,5 @@
 site_name: Learning ❄️ Nix Crash Course 🏃🏽‍➡️
-site_url: http://nix.vorburger.ch
+site_url: https://nixfiles.vorburger.ch
 repo_url: https://github.com/vorburger/nixfiles
 repo_name: vorburger/nixfiles
 edit_uri: edit/main/docs/docs/
@@ -57,7 +57,7 @@ nav:
       - reference/openscreen.md
       - reference/wiki.md
       - reference/we.md
-      - ToDo.md
+      - todo.md
   - Contributing:
       - contributing/channels.md
 
@@ -72,5 +72,5 @@ markdown_extensions:
   - pymdownx.magiclink
   - pymdownx.snippets:
       check_paths: true
-      base_path: ["docs", ".."]
+      base_path: ["docs"]
   - pymdownx.superfences

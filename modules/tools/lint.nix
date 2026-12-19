@@ -8,7 +8,7 @@
     }:
     {
       packages.lychee-offline = pkgs.writeShellScriptBin "lychee-offline" ''
-        exec ${pkgs.lychee}/bin/lychee --offline "$@"
+        exec ${pkgs.lychee}/bin/lychee --offline --include-fragments "$@"
       '';
 
       checks = {

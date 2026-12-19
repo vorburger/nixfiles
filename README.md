@@ -47,3 +47,5 @@ Or use the `nos` helper for quick local iteration without Git clean/pushed check
 `nix run .#watch-documentation` (or `watch-documentation` in the `nix develop` shell) serves the documentation locally with live-rebuilds.
 
 It's published to https://nixfiles.vorburger.ch.
+
+See also the [ToDo](docs/docs/todo.md) list.

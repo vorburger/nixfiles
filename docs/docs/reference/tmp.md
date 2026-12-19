@@ -43,7 +43,7 @@ Instead of hardcoding app-specific `x /tmp/.../Singleton*` exclusion globs, `ser
    - `ExecCondition` checks `! systemctl is-active --quiet multi-user.target`, paired with `RemainAfterExit = true` and `restartIfChanged = false`, so the unit never runs mid-uptime (including during the initial `nixos-rebuild switch`).
    - Current-boot private directories (`/tmp/systemd-private-%b-*`) are explicitly excluded in the boot cleanup config.
 
-The trade-off is that during very long uptimes without rebooting, leaked files in `/tmp` will not be pruned automatically until the next reboot. Monitoring and alerting for `/tmp` (and root `/`) free space is tracked in [ToDo.md](../ToDo.md).
+The trade-off is that during very long uptimes without rebooting, leaked files in `/tmp` will not be pruned automatically until the next reboot. Monitoring and alerting for `/tmp` (and root `/`) free space is tracked in [todo.md](../todo.md#monitoring).
 
 ## Configuration
 

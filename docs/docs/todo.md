@@ -15,7 +15,7 @@
 1. Create a `vscode-serve-web`
    see https://gemini.google.com/app/4bd14d6cac683d93;
    as an alternative to https://vscode.dev with `vscode-tunnel` introduced in commit 77d02de
-   (see https://nixfiles.vorburger.ch/reference/vsc-tunnel.md)
+   (see [reference/vsc-tunnel.md](reference/vsc-tunnel.md))
 
 1. [Impermanence](https://www.youtube.com/watch?v=ZKBSWS7OOb4&t=6s) with [`preservation`](https://github.com/nix-community/preservation), see [vimjoyer](https://www.vimjoyer.com/vid89-impermanent)
 
@@ -92,7 +92,7 @@
 
 1. Monitor temperature of CPU and disks, and fan speed, on all hosts; alert if above certain threshold; log to Grafana
 
-1. Monitor and alert on `/tmp` (and root `/`) free space, since mid-uptime `/tmp` cleanup is disabled (see [tmp.md](docs/docs/reference/tmp.md))
+1. Monitor and alert on `/tmp` (and root `/`) free space, since mid-uptime `/tmp` cleanup is disabled (see [tmp.md](reference/tmp.md))
 
 1. https://github.com/pdf/zfs_exporter
 
@@ -220,11 +220,11 @@
 
 1. Cloud VMs? `imports = [ "${modulesPath}/virtualisation/amazon-image.nix" ]` ? See e.g. [this announcement](https://www.haskellforall.com/2023/01/announcing-nixos-rebuild-new-deployment.html).
 
-1. ZFS UIs? docs/docs/reference/zfs.md#ui
+1. ZFS UIs? [reference/zfs.md#ui](reference/zfs.md#ui)
 
 1. https://snowfall.org ?
 
-1. [`nixos-rebuild` alternatives?](docs/docs/reference/nixos-rebuild.md)
+1. [`nixos-rebuild` alternatives?](reference/nixos-rebuild.md)
 
 1. Suppress (quiet) devshell menu
 
