@@ -261,6 +261,152 @@ class AggregationAndReportTests(unittest.TestCase):
             merged = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(len(merged["runs"]), 2)
 
+    def test_union_planning_and_attribution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "flake.lock").write_text(
+                json.dumps(
+                    {
+                        "root": "root",
+                        "nodes": {"nixpkgs": {"locked": {"rev": "abc123"}}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sub_dir = repo / "flakes" / "bun"
+            sub_dir.mkdir(parents=True)
+            (sub_dir / "flake.lock").write_text(
+                json.dumps(
+                    {
+                        "root": "root",
+                        "nodes": {
+                            "root": {"inputs": {"nixpkgs": "nixpkgs"}},
+                            "nixpkgs": {"locked": {"rev": "abc123"}},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            discovered = [
+                cve.TargetSpec(
+                    group="root-nixpkgs-stable",
+                    flakeref=str(repo),
+                    flake_dir=repo,
+                    sarif_location="flake.nix",
+                    input_name="nixpkgs-stable",
+                    unstable_ref=cve.UNSTABLE_REF,
+                    kind="host",
+                    short_name="titan",
+                    target_attr="nixosConfigurations.titan.config.system.build.toplevel",
+                ),
+                cve.TargetSpec(
+                    group="root-nixpkgs",
+                    flakeref=str(repo),
+                    flake_dir=repo,
+                    sarif_location="flake.nix",
+                    input_name="nixpkgs",
+                    unstable_ref="",
+                    kind="host",
+                    short_name="ixo",
+                    target_attr="nixosConfigurations.ixo.config.system.build.toplevel",
+                ),
+                cve.TargetSpec(
+                    group="flakes-bun",
+                    flakeref=str(sub_dir),
+                    flake_dir=sub_dir,
+                    sarif_location="flakes/bun/flake.nix",
+                    input_name="nixpkgs",
+                    unstable_ref="",
+                    kind="devShell",
+                    short_name="default",
+                    target_attr="devShells.x86_64-linux.default",
+                ),
+            ]
+            planned, members_by_attr = cve.plan_union_targets(
+                repo, "x86_64-linux", ["nixpkgs", "nixpkgs-stable"], discovered
+            )
+            self.assertEqual(len(planned), 2)
+            self.assertTrue(all(t.kind == "union" for t in planned))
+            self.assertEqual(
+                len(
+                    members_by_attr["legacyPackages.x86_64-linux.cve-closures.nixpkgs"]
+                ),
+                2,
+            )
+
+            union_target = "legacyPackages.x86_64-linux.cve-closures.nixpkgs"
+            raw = {
+                "schema_version": 2,
+                "flakeref": str(repo),
+                "input_name": "nixpkgs",
+                "unstable_ref": "",
+                "scanned_targets": [[str(repo), union_target]],
+                "completed_scans": [[str(repo), union_target, "current"]],
+                "errors": {},
+                "comparison_state": {},
+                "evidence_findings": [],
+                "component_evidence": [
+                    {
+                        "pintype": "current",
+                        "target": union_target,
+                        "finding_id": "fid-1",
+                        "drv_path": "/nix/store/aaa-openssl.drv",
+                    }
+                ],
+                "scan_rows": [
+                    {
+                        "target": union_target,
+                        "pintype": "current",
+                        "finding_id": "fid-1",
+                        "vuln_id": "CVE-2026-9999",
+                        "package": "openssl",
+                        "severity": "critical",
+                        "version_local": "3.0.0",
+                        "whitelist": "False",
+                    }
+                ],
+            }
+            unified = cve.aggregate_findings(
+                repo=repo,
+                git_rev="abc123",
+                git_dirty=False,
+                relock_enabled=False,
+                triage_file=None,
+                scan_strategy="union",
+                run_records=[
+                    {
+                        "run_id": "union-nixpkgs",
+                        "group": "union-nixpkgs",
+                        "flakeref": str(repo),
+                        "input_name": "nixpkgs",
+                        "unstable_ref": "",
+                        "raw": raw,
+                        "raw_rel": "raw/union-nixpkgs.json",
+                        "sarif_rel": None,
+                        "member_labels": ["ixo", "flakes/bun:default"],
+                        "drv_to_members": {
+                            "/nix/store/aaa-openssl.drv": {"ixo", "flakes/bun:default"}
+                        },
+                        "target_meta": {
+                            union_target: {
+                                "kind": "union",
+                                "short_name": "nixpkgs (all unstable + flakes/*)",
+                                "label": "nixpkgs",
+                            }
+                        },
+                    }
+                ],
+            )
+            self.assertEqual(
+                unified["findings"][0]["affected_targets"],
+                ["flakes/bun:default", "ixo"],
+            )
+            self.assertEqual(unified["affected_targets"]["ixo"]["critical"], 1)
+            md = cve.render_report_md(unified)
+            self.assertIn("By Affected Machine / Output", md)
+            self.assertIn("`flakes/bun:default`", md)
+            self.assertIn("`ixo`", md)
+
 
 class TokenFailFastTests(unittest.TestCase):
     def test_report_fails_fast_without_gh_token(self) -> None:

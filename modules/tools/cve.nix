@@ -1,4 +1,9 @@
-{ inputs, ... }:
+{
+  self,
+  inputs,
+  lib,
+  ...
+}:
 {
   flake-file.inputs.flakevuln = {
     url = "github:tiiuae/flakevuln";
@@ -64,8 +69,100 @@
             }" "$@"
           '';
         };
+
+      # Per-channel union derivations let flakevuln scan every unique derivation
+      # once per channel instead of once per host/package/devShell.
+      hostChannel = cfg: cfg._module.specialArgs.nixpkgsChannel or "nixpkgs";
+      stableHosts = lib.filterAttrs (_: cfg: hostChannel cfg == "nixpkgs-stable") (
+        self.nixosConfigurations or { }
+      );
+      unstableHosts = lib.filterAttrs (_: cfg: hostChannel cfg != "nixpkgs-stable") (
+        self.nixosConfigurations or { }
+      );
+
+      flakesDir = ../../flakes;
+      subflakeEntries =
+        if builtins.pathExists flakesDir then
+          lib.filterAttrs (
+            name: type: type == "directory" && builtins.pathExists (flakesDir + "/${name}/flake.nix")
+          ) (builtins.readDir flakesDir)
+        else
+          { };
+
+      collectSubflakeMembers =
+        name:
+        let
+          sub = import (flakesDir + "/${name}/flake.nix");
+          outFn = sub.outputs or null;
+          fnArgs = if builtins.isFunction outFn then builtins.functionArgs outFn else { };
+          unsupported = builtins.filter (k: !fnArgs.${k} && k != "self" && k != "nixpkgs") (
+            builtins.attrNames fnArgs
+          );
+        in
+        if !(builtins.isFunction outFn) || unsupported != [ ] then
+          [ ]
+        else
+          let
+            outs = outFn {
+              self = sub;
+              inherit (self.inputs) nixpkgs;
+            };
+            shells = lib.mapAttrsToList (s: drv: {
+              name = "flakes/${name}:${s}";
+              path = drv;
+            }) ((outs.devShells or { }).${system} or { });
+            packages = lib.mapAttrsToList (p: drv: {
+              name = "flakes/${name}:${p}";
+              path = drv;
+            }) ((outs.packages or { }).${system} or { });
+            hosts = lib.mapAttrsToList (h: cfg: {
+              name = "flakes/${name}:${h}";
+              path = cfg.config.system.build.toplevel;
+            }) (outs.nixosConfigurations or { });
+          in
+          shells ++ packages ++ hosts;
+
+      subflakeMembers = lib.concatLists (map collectSubflakeMembers (builtins.attrNames subflakeEntries));
+
+      stableMembers = lib.mapAttrsToList (name: cfg: {
+        inherit name;
+        path = cfg.config.system.build.toplevel;
+      }) stableHosts;
+
+      unstableMembers =
+        (lib.mapAttrsToList (name: cfg: {
+          inherit name;
+          path = cfg.config.system.build.toplevel;
+        }) unstableHosts)
+        ++ (lib.mapAttrsToList (name: drv: {
+          name = "pkg:${name}";
+          path = drv;
+        }) self'.packages)
+        ++ (lib.mapAttrsToList (name: drv: {
+          name = "devShell:${name}";
+          path = drv;
+        }) self'.devShells)
+        ++ subflakeMembers;
+
+      # Use the channel's own writeText so no unstable stdenv leaks into nixpkgs-stable.
+      mkUnionClosure =
+        channel: channelPkgs: members:
+        channelPkgs.writeText "cve-closure-${channel}" (
+          builtins.concatStringsSep "\n" (map (m: "${m.name}=${m.path}") members) + "\n"
+        );
+
+      stablePkgs =
+        if stableHosts != { } then (builtins.head (builtins.attrValues stableHosts)).pkgs else pkgs;
     in
     {
+      legacyPackages.cve-closures =
+        lib.optionalAttrs (stableMembers != [ ]) {
+          nixpkgs-stable = mkUnionClosure "nixpkgs-stable" stablePkgs stableMembers;
+        }
+        // lib.optionalAttrs (unstableMembers != [ ]) {
+          nixpkgs = mkUnionClosure "nixpkgs" pkgs unstableMembers;
+        };
+
       packages = {
         cve-scan = (mkCveBin "cve-scan") // {
           meta.mainProgram = "cve-scan";

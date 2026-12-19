@@ -10,7 +10,7 @@
     {
       name,
       domain ? "home.vorburger.ch",
-      nixpkgs ? inputs.nixpkgs,
+      nixpkgs ? null,
       system ? "x86_64-linux",
       diskoDevice ? null,
       diskoModule ? ../modules/disko/_boot-and-ext4.nix,
@@ -27,6 +27,9 @@
     }:
     let
       inherit (import ./mk-test.nix { inherit inputs self lib; }) mkTest;
+      resolvedNixpkgs = if nixpkgs == null then inputs.nixpkgs else nixpkgs;
+      nixpkgsChannel =
+        if nixpkgs != null && nixpkgs == inputs.nixpkgs-stable then "nixpkgs-stable" else "nixpkgs";
     in
     {
       flake.nixosModules.${name} = {
@@ -50,13 +53,13 @@
           ++ modules;
       };
 
-      flake.nixosConfigurations.${name} = nixpkgs.lib.nixosSystem {
+      flake.nixosConfigurations.${name} = resolvedNixpkgs.lib.nixosSystem {
         inherit system;
         specialArgs = {
-          inherit inputs self;
+          inherit inputs self nixpkgsChannel;
           vmTest = false;
           home-manager-module =
-            if nixpkgs == inputs.nixpkgs-stable then
+            if nixpkgsChannel == "nixpkgs-stable" then
               inputs.home-manager-stable.nixosModules.home-manager
             else
               inputs.home-manager.nixosModules.home-manager;
@@ -68,7 +71,7 @@
         name = "${name}-boot";
         module = self.nixosModules.${name};
         inherit testScript;
-        inherit nixpkgs;
+        nixpkgs = resolvedNixpkgs;
       });
     };
 }

@@ -527,6 +527,249 @@ def filter_targets(
     return result
 
 
+def member_label_for_target(target: TargetSpec, repo: Path) -> str:
+    """Return a concise attribution label for a discovered target."""
+    if target.flake_dir != repo:
+        rel = target.flake_dir.relative_to(repo).as_posix()
+        return f"{rel}:{target.short_name}"
+    if target.kind == "host":
+        return target.short_name
+    if target.kind == "package":
+        return f"pkg:{target.short_name}"
+    if target.kind == "devShell":
+        return f"devShell:{target.short_name}"
+    return target.short_name
+
+
+def eval_union_closures(repo: Path, system: str) -> list[str]:
+    """Return available channel names under legacyPackages.<system>.cve-closures."""
+    expr = (
+        f'let f = builtins.getFlake "path:{repo}"; '
+        f'closures = ((f.legacyPackages or {{}})."{system}" or {{}})."cve-closures" or {{}}; '
+        "in builtins.attrNames closures"
+    )
+    proc = subprocess.run(
+        ["nix", "eval", "--json", "--impure", "--expr", expr],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=_strip_token_env(os.environ),
+    )
+    if proc.returncode != 0:
+        return []
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, list):
+        return []
+    return sorted(str(item) for item in data)
+
+
+def plan_union_targets(
+    repo: Path,
+    system: str,
+    union_channels: Sequence[str],
+    discovered_targets: Sequence[TargetSpec],
+) -> tuple[list[TargetSpec], dict[str, list[TargetSpec]]]:
+    """Build union TargetSpecs per channel and map each to its member targets.
+
+    Any sub-flake not sharing the root nixpkgs revision (or using unsupported extra
+    inputs) is returned as a standalone TargetSpec so nothing is silently skipped.
+    """
+    channel_set = set(union_channels)
+    members_by_channel: dict[str, list[TargetSpec]] = {
+        ch: [] for ch in sorted(channel_set)
+    }
+    standalone: list[TargetSpec] = []
+
+    root_nixpkgs_rev = ""
+    lock_path = repo / "flake.lock"
+    if lock_path.is_file():
+        try:
+            lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+            root_nixpkgs_rev = str(
+                lock_data.get("nodes", {})
+                .get("nixpkgs", {})
+                .get("locked", {})
+                .get("rev", "")
+            )
+        except (OSError, json.JSONDecodeError):
+            root_nixpkgs_rev = ""
+
+    for t in discovered_targets:
+        if t.flake_dir == repo:
+            ch = t.input_name if t.input_name in channel_set else "nixpkgs"
+            if ch in members_by_channel:
+                members_by_channel[ch].append(t)
+            else:
+                standalone.append(t)
+            continue
+
+        # Only fold sub-flakes into the root nixpkgs union when they share the
+        # exact same locked nixpkgs revision and declare only `nixpkgs`.
+        in_union = False
+        if "nixpkgs" in channel_set and root_nixpkgs_rev:
+            sub_lock = t.flake_dir / "flake.lock"
+            if sub_lock.is_file():
+                try:
+                    sd = json.loads(sub_lock.read_text(encoding="utf-8"))
+                    root_inputs = (
+                        sd.get("nodes", {})
+                        .get(sd.get("root", "root"), {})
+                        .get("inputs", {})
+                    )
+                    sub_rev = str(
+                        sd.get("nodes", {})
+                        .get("nixpkgs", {})
+                        .get("locked", {})
+                        .get("rev", "")
+                    )
+                    if (
+                        list(root_inputs.keys()) == ["nixpkgs"]
+                        and sub_rev == root_nixpkgs_rev
+                    ):
+                        in_union = True
+                except (OSError, json.JSONDecodeError):
+                    in_union = False
+        if in_union:
+            members_by_channel["nixpkgs"].append(t)
+        else:
+            standalone.append(t)
+
+    union_specs: list[TargetSpec] = []
+    members_by_attr: dict[str, list[TargetSpec]] = {}
+    for ch in sorted(channel_set):
+        members = members_by_channel.get(ch, [])
+        if not members:
+            continue
+        target_attr = f"legacyPackages.{system}.cve-closures.{ch}"
+        unstable_ref = UNSTABLE_REF if ch != "nixpkgs" else ""
+        short_name = (
+            f"{ch} (all unstable + flakes/*)"
+            if ch == "nixpkgs"
+            else f"{ch} (all stable)"
+        )
+        union_specs.append(
+            TargetSpec(
+                group=f"union-{ch}",
+                flakeref=str(repo),
+                flake_dir=repo,
+                sarif_location="flake.nix",
+                input_name=ch,
+                unstable_ref=unstable_ref,
+                kind="union",
+                short_name=short_name,
+                target_attr=target_attr,
+            )
+        )
+        members_by_attr[target_attr] = members
+
+    return union_specs + standalone, members_by_attr
+
+
+def _resolve_member_drvs(
+    repo: Path, system: str, members: Sequence[TargetSpec]
+) -> dict[str, str]:
+    """Batch-resolve .drvPath for union member targets via nix eval."""
+    if not members:
+        return {}
+    lines: list[str] = []
+    for m in members:
+        label = member_label_for_target(m, repo)
+        if m.flake_dir == repo:
+            if m.kind == "host":
+                expr = f'root.nixosConfigurations."{m.short_name}".config.system.build.toplevel.drvPath'
+            elif m.kind == "package":
+                expr = f'root.packages."{system}"."{m.short_name}".drvPath'
+            elif m.kind == "devShell":
+                expr = f'root.devShells."{system}"."{m.short_name}".drvPath'
+            else:
+                continue
+        else:
+            sub = (
+                f'(let sf = import "{m.flake_dir}/flake.nix"; '
+                f"in sf.outputs {{ self = sf; inherit (root.inputs) nixpkgs; }})"
+            )
+            if m.kind == "host":
+                expr = f'{sub}.nixosConfigurations."{m.short_name}".config.system.build.toplevel.drvPath'
+            elif m.kind == "package":
+                expr = f'{sub}.packages."{system}"."{m.short_name}".drvPath'
+            elif m.kind == "devShell":
+                expr = f'{sub}.devShells."{system}"."{m.short_name}".drvPath'
+            else:
+                continue
+        lines.append(f'  "{label}" = {expr};')
+
+    nix_expr = (
+        f'let root = builtins.getFlake "path:{repo}"; in {{\n'
+        + "\n".join(lines)
+        + "\n}"
+    )
+    proc = subprocess.run(
+        ["nix", "eval", "--json", "--impure", "--expr", nix_expr],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=_strip_token_env(os.environ),
+    )
+    if proc.returncode != 0:
+        return {}
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): str(v) for k, v in data.items() if isinstance(v, str) and v}
+
+
+def build_drv_to_members(
+    member_drvs: Mapping[str, str],
+) -> dict[str, set[str]]:
+    """Map every requisite .drv path to the member labels whose closure contains it."""
+    drv_to_members: dict[str, set[str]] = {}
+    for label, drv_path in member_drvs.items():
+        if not drv_path.endswith(".drv") or not Path(drv_path).exists():
+            continue
+        proc = subprocess.run(
+            ["nix-store", "--query", "--requisites", drv_path],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=_strip_token_env(os.environ),
+        )
+        if proc.returncode != 0:
+            continue
+        for line in proc.stdout.splitlines():
+            req = line.strip()
+            if req.endswith(".drv"):
+                drv_to_members.setdefault(req, set()).add(label)
+    return drv_to_members
+
+
+def attribute_findings_to_members(
+    raw: Mapping[str, Any],
+    drv_to_members: Mapping[str, set[str]],
+) -> dict[tuple[str, str], list[str]]:
+    """Map (target, finding_id) pairs from component_evidence to affected member labels."""
+    finding_members: dict[tuple[str, str], set[str]] = {}
+    for comp in raw.get("component_evidence") or []:
+        if not isinstance(comp, dict):
+            continue
+        if str(comp.get("pintype", "")) != PIN_CURRENT:
+            continue
+        target = str(comp.get("target", ""))
+        finding_id = _cell_str(comp.get("finding_id"))
+        drv_path = _cell_str(comp.get("drv_path"))
+        if not target or not finding_id or not drv_path:
+            continue
+        members = drv_to_members.get(drv_path)
+        if members:
+            finding_members.setdefault((target, finding_id), set()).update(members)
+    return {key: sorted(vals) for key, vals in finding_members.items()}
+
+
 def discover_all_targets(
     repo: Path,
     system: str,
@@ -681,11 +924,13 @@ def aggregate_findings(
     relock_enabled: bool,
     triage_file: str | None,
     run_records: Sequence[dict[str, Any]],
+    scan_strategy: str = "per-target",
 ) -> dict[str, Any]:
     """Aggregate per-run flakevuln schema-v2 JSON files into unified schema v1."""
     overall = SummaryCounts()
     groups_out: dict[str, dict[str, Any]] = {}
     findings_out: list[dict[str, Any]] = []
+    affected_counts: dict[str, SummaryCounts] = {}
 
     for rec in run_records:
         run_id = rec["run_id"]
@@ -694,6 +939,12 @@ def aggregate_findings(
         raw_rel = rec["raw_rel"]
         sarif_rel = rec.get("sarif_rel")
         target_meta: dict[str, dict[str, str]] = rec.get("target_meta", {})
+        drv_to_members: Mapping[str, set[str]] = rec.get("drv_to_members") or {}
+        finding_member_map = (
+            attribute_findings_to_members(raw, drv_to_members) if drv_to_members else {}
+        )
+        for member_label in rec.get("member_labels") or []:
+            affected_counts.setdefault(member_label, SummaryCounts())
 
         group_entry = groups_out.setdefault(
             group_name,
@@ -841,6 +1092,29 @@ def aggregate_findings(
                         group_summary.actionability_unknown += 1
                         overall.actionability_unknown += 1
 
+                finding_id = _cell_str(row.get("finding_id"))
+                default_label = t_meta.get("label") or t_meta.get("short_name", target)
+                if t_meta.get("kind") == "union":
+                    affected_targets = finding_member_map.get((target, finding_id), [])
+                else:
+                    affected_targets = [default_label] if default_label else []
+
+                for m_label in affected_targets:
+                    mc = affected_counts.setdefault(m_label, SummaryCounts())
+                    if whitelisted:
+                        mc.whitelisted += 1
+                    else:
+                        mc.active_total += 1
+                        mc.add_severity(severity)
+                        if actionability == "fixable_by_lock_update":
+                            mc.fixable_by_lock_update += 1
+                        elif actionability == "fixed_in_unstable":
+                            mc.fixed_in_unstable += 1
+                        elif actionability == "unfixed_upstream":
+                            mc.unfixed_upstream += 1
+                        else:
+                            mc.actionability_unknown += 1
+
                 findings_out.append(
                     {
                         "group": group_name,
@@ -848,6 +1122,7 @@ def aggregate_findings(
                         "target": target,
                         "kind": t_meta.get("kind", ""),
                         "short_name": t_meta.get("short_name", target),
+                        "affected_targets": affected_targets,
                         "vuln_id": vuln_id,
                         "severity": severity,
                         "severity_raw": _cell_str(row.get("severity")),
@@ -891,9 +1166,13 @@ def aggregate_findings(
         "repo": str(repo),
         "git_rev": git_rev,
         "git_dirty": git_dirty,
+        "scan_strategy": scan_strategy,
         "relock_enabled": relock_enabled,
         "triage_file": triage_file,
         "summary": overall.to_dict(),
+        "affected_targets": {
+            k: v.to_dict() for k, v in sorted(affected_counts.items())
+        },
         "groups": groups_out,
         "findings": findings_out,
     }
@@ -925,11 +1204,32 @@ def _md_escape(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ").strip()
 
 
+def _format_affected(f: Mapping[str, Any]) -> str:
+    affected = f.get("affected_targets") or []
+    if not affected:
+        return "-"
+    shown = ", ".join(f"`{_md_escape(str(x))}`" for x in affected[:3])
+    extra = len(affected) - 3
+    if extra > 0:
+        return f"{shown} (+{extra})"
+    return shown
+
+
+def _affected_sort_key(label: str) -> tuple[int, str]:
+    if label.startswith("flakes/"):
+        return (1, label)
+    if label.startswith("devShell:"):
+        return (2, label)
+    if label.startswith("pkg:"):
+        return (3, label)
+    return (0, label)
+
+
 def _format_finding_table(findings: Sequence[Mapping[str, Any]]) -> list[str]:
     if not findings:
         return ["_None._", ""]
     lines = [
-        "| Severity | Vuln | Package | Version | Target | Action | Details |",
+        "| Severity | Vuln | Package | Version | Affected | Action | Details |",
         "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     for f in findings:
@@ -945,7 +1245,7 @@ def _format_finding_table(findings: Sequence[Mapping[str, Any]]) -> list[str]:
                     vuln,
                     f"`{_md_escape(f['package'])}`",
                     f"`{_md_escape(f['version'])}`" if f.get("version") else "-",
-                    f"`{_md_escape(f['short_name'])}`",
+                    _format_affected(f),
                     _md_escape(f["actionability"].replace("_", " ")),
                     detail,
                 ]
@@ -969,6 +1269,11 @@ def render_report_md(
     mode = (
         "re-lock diff" if unified.get("relock_enabled") else "pinned-only (--no-relock)"
     )
+    strategy = (
+        "union (per-channel)"
+        if unified.get("scan_strategy") == "union"
+        else "per-target"
+    )
     triage = unified.get("triage_file") or "(none)"
 
     lines = [
@@ -976,6 +1281,7 @@ def render_report_md(
         "",
         f"- **Generated:** `{unified.get('generated_at', '')}`",
         f"- **Git revision:** `{git_rev}{dirty_tag}`",
+        f"- **Scan strategy:** {strategy}",
         f"- **Scan mode:** {mode}",
         f"- **Triage file:** `{triage}`",
         f"- **Minimum rendered severity:** `{min_severity}`",
@@ -1038,6 +1344,37 @@ def render_report_md(
                 + " |"
             )
     lines.append("")
+
+    affected_map = unified.get("affected_targets") or {}
+    if unified.get("scan_strategy") == "union" and affected_map:
+        lines.extend(
+            [
+                "### By Affected Machine / Output",
+                "",
+                "| Machine / Output | Active | Critical | High | Medium | Low | Unknown | Fixable | Whitelisted |",
+                "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for label in sorted(affected_map.keys(), key=_affected_sort_key):
+            s = affected_map[label] or {}
+            lines.append(
+                "| "
+                + " | ".join(
+                    [
+                        f"`{_md_escape(label)}`",
+                        str(s.get("active_total", 0)),
+                        str(s.get("critical", 0)),
+                        str(s.get("high", 0)),
+                        str(s.get("medium", 0)),
+                        str(s.get("low", 0)),
+                        str(s.get("unknown", 0)),
+                        str(s.get("fixable_by_lock_update", 0)),
+                        str(s.get("whitelisted", 0)),
+                    ]
+                )
+                + " |"
+            )
+        lines.append("")
 
     if all_errors:
         lines.extend(["## Scan Errors", ""])
@@ -1147,14 +1484,30 @@ def run_scan_phase(args: argparse.Namespace) -> dict[str, Any]:
             triage_path = candidate.resolve()
             triage_data = load_triage_yaml(triage_path)
 
-    targets = discover_all_targets(
+    discovered = discover_all_targets(
         repo=repo,
         system=args.system,
         only=args.only,
         exclude=args.exclude,
     )
-    if not targets:
+    if not discovered:
         raise CveError("No flake targets matched the current discovery/filter rules.")
+
+    use_union = not args.per_target and not args.only and not args.exclude
+    members_by_attr: dict[str, list[TargetSpec]] = {}
+    if use_union:
+        union_channels = eval_union_closures(repo, args.system)
+        if union_channels:
+            targets, members_by_attr = plan_union_targets(
+                repo, args.system, union_channels, discovered
+            )
+            scan_strategy = "union"
+        else:
+            targets = discovered
+            scan_strategy = "per-target"
+    else:
+        targets = discovered
+        scan_strategy = "per-target"
 
     relock_enabled = not args.no_relock
     runs = plan_scan_runs(targets, sarif=args.sarif, relock=relock_enabled)
@@ -1236,6 +1589,17 @@ def run_scan_phase(args: argparse.Namespace) -> dict[str, Any]:
                         f"Expected findings file was not created: {raw_json_path}"
                     )
                 raw = json.loads(raw_json_path.read_text(encoding="utf-8"))
+                run_members: list[TargetSpec] = []
+                for t in run_spec.targets:
+                    if t.kind == "union":
+                        run_members.extend(members_by_attr.get(t.target_attr, []))
+                member_labels = sorted(
+                    {member_label_for_target(m, repo) for m in run_members}
+                )
+                drv_to_members: dict[str, set[str]] = {}
+                if run_members:
+                    member_drvs = _resolve_member_drvs(repo, args.system, run_members)
+                    drv_to_members = build_drv_to_members(member_drvs)
                 run_records.append(
                     {
                         "run_id": run_spec.run_id,
@@ -1246,10 +1610,13 @@ def run_scan_phase(args: argparse.Namespace) -> dict[str, Any]:
                         "raw": raw,
                         "raw_rel": f"raw/{run_spec.run_id}.json",
                         "sarif_rel": sarif_rel,
+                        "member_labels": member_labels,
+                        "drv_to_members": drv_to_members,
                         "target_meta": {
                             t.target_attr: {
                                 "kind": t.kind,
                                 "short_name": t.short_name,
+                                "label": member_label_for_target(t, repo),
                             }
                             for t in run_spec.targets
                         },
@@ -1269,6 +1636,7 @@ def run_scan_phase(args: argparse.Namespace) -> dict[str, Any]:
         relock_enabled=relock_enabled,
         triage_file=triage_label,
         run_records=run_records,
+        scan_strategy=scan_strategy,
     )
 
     findings_path = out_dir / "findings.json"
@@ -1400,6 +1768,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-relock",
         action="store_true",
         help="Skip upstream re-lock and unstable comparisons (pinned flake.lock only).",
+    )
+    parser.add_argument(
+        "--per-target",
+        action="store_true",
+        help=(
+            "Scan every discovered host/package/devShell individually instead of "
+            "using per-channel union closures."
+        ),
     )
     parser.add_argument(
         "--sarif",
