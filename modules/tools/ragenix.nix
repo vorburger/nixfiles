@@ -192,13 +192,26 @@ in
             EDITOR=nano VISUAL=nano command pass $argv
         end
 
-        function ragenix --description 'ragenix wrapper passing default ~/.config/age/identities and using nano editor'
-            if test -f $HOME/.config/age/identities
-                echo "(ragenix wrapper automatically using --rules secrets/rules.nix -i $HOME/.config/age/identities)" >&2
-                EDITOR=nano VISUAL=nano command ragenix --rules secrets/rules.nix -i $HOME/.config/age/identities $argv
-            else
-                EDITOR=nano VISUAL=nano command ragenix --rules secrets/rules.nix $argv
+        function ragenix --description 'ragenix wrapper ensuring nano editor, default RULES, and ~/.config/age/identities'
+            set -l extra_args
+            set -l env_args EDITOR=nano VISUAL=nano
+            if not set -q RULES; and test -f secrets/rules.nix
+                set -a env_args RULES=secrets/rules.nix
             end
+            if test -f $HOME/.config/age/identities
+                set -l has_identity 0
+                for arg in $argv
+                    switch $arg
+                        case -i --identity '-i*' '--identity=*'
+                            set has_identity 1
+                            break
+                    end
+                end
+                if test $has_identity -eq 0
+                    set -a extra_args -i $HOME/.config/age/identities
+                end
+            end
+            env $env_args command ragenix $extra_args $argv
         end
 
         function raged --description 'rage decryption helper passing default ~/.config/age/identities'

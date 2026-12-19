@@ -181,7 +181,7 @@ echo "$SECRET" | ragenix --editor - -e secrets/encrypted/hello-secret.age
 > By default, `ragenix -e` launches the configured text editor (which the Fish shell wrapper sets to `nano`). If `stdin` is redirected or piped into `ragenix` without `--editor -`, `nano` inherits the pipe, detects that standard input is not an interactive terminal (`Standard input is not a terminal`), and exits with an error. Specifying `--editor -` instructs `ragenix` to read content directly from standard input instead of launching an editor process.
 
 > **Note on User Identities and `ragenix` wrapper**:
-> The `ragenix` Fish shell alias automatically passes `--rules secrets/rules.nix` and `-i $HOME/.config/age/identities` if available.
+> The `ragenix` Fish shell wrapper sets `EDITOR=nano`, defaults `RULES=secrets/rules.nix` when present in the current directory (overridable via `--rules`), and passes `-i $HOME/.config/age/identities` unless `-i`/`--identity` is already given.
 >
 > **Why `rage` remains unaliased**: Encryption commands (`rage -e -r ...`) **cannot** receive `-i` identity files, as identity files contain private key material meant only for decryption. (Passing `-i` during encryption causes plugins like `age-plugin-tpm` to crash, see [Foxboron/age-plugin-tpm#46](https://github.com/Foxboron/age-plugin-tpm/issues/46)). `rage` is kept unaliased so standard `rage -e` encryption commands operate cleanly.
 >
