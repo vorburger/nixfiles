@@ -49,11 +49,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1794608551,
-        "narHash": "sha256-NaVE2qNUGAz0S8GCZ6UgXHtX9gi/l6sBUwnxgoVpm5o=",
+        "lastModified": 1797665827,
+        "narHash": "sha256-E2pAc5I4s2HzqHwgHoxPJN4J1S4r/gpoP9r6Eay9OwY=",
         "owner": "Hy4ri",
         "repo": "antigravity-flake",
-        "rev": "6d41b9c1360e8e38ed9c68b248ac3a9064c12375",
+        "rev": "793adbc589ec1dffa0e084e57dfaf20f10107fed",
         "type": "github"
       },
       "original": {
