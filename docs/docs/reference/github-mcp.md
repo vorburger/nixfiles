@@ -1,6 +1,6 @@
 # GitHub MCP & Machine Account
 
-This document explains how Antigravity AI interacts with GitHub securely using a dedicated GitHub Machine Account and a hardened local `github-mcp-server` wrapper managed via [Secrets Management](secrets.md).
+This document explains how [Antigravity](antigravity.md) AI interacts with GitHub securely using a dedicated GitHub Machine Account and a hardened local `github-mcp-server` wrapper managed via [Secrets Management](secrets.md).
 
 ## Architecture & Threat Model
 
