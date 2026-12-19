@@ -413,8 +413,10 @@ class TokenFailFastTests(unittest.TestCase):
         args = argparse.Namespace(
             repo=Path("."),
             out=None,
+            nixprs=True,
             no_nixprs=False,
             no_nixtracker=False,
+            nixprs_include_linux=False,
             nixprs_exclude_package=[],
             min_severity="unknown",
             verbose=1,
@@ -427,7 +429,33 @@ class TokenFailFastTests(unittest.TestCase):
         ):
             cve.run_report_phase(args)
         self.assertIn("GH_TOKEN", stderr.getvalue())
-        self.assertIn("--no-nixprs", stderr.getvalue())
+        self.assertIn("--nixprs", stderr.getvalue())
+
+    def test_nixprs_defaults_and_excludes(self) -> None:
+        default_args = argparse.Namespace(nixprs=False, no_nixprs=False)
+        self.assertFalse(cve.resolve_nixprs_enabled(default_args))
+        override_args = argparse.Namespace(nixprs=True, no_nixprs=True)
+        self.assertFalse(cve.resolve_nixprs_enabled(override_args))
+        enabled_args = argparse.Namespace(nixprs=True, no_nixprs=False)
+        self.assertTrue(cve.resolve_nixprs_enabled(enabled_args))
+
+        self.assertEqual(
+            cve.resolve_nixprs_exclude_packages(
+                argparse.Namespace(
+                    nixprs_include_linux=False,
+                    nixprs_exclude_package=["ffmpeg", "linux"],
+                )
+            ),
+            ["linux", "ffmpeg"],
+        )
+        self.assertEqual(
+            cve.resolve_nixprs_exclude_packages(
+                argparse.Namespace(
+                    nixprs_include_linux=True, nixprs_exclude_package=["ffmpeg"]
+                )
+            ),
+            ["ffmpeg"],
+        )
 
     def test_resolve_github_token_fallback(self) -> None:
         self.assertEqual(cve.resolve_github_token({"GH_TOKEN": "a"}), "a")

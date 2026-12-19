@@ -29,6 +29,7 @@ UNSTABLE_REF = "github:NixOS/nixpkgs/nixos-unstable"
 DEFAULT_SYSTEM = "x86_64-linux"
 DEFAULT_TRIAGE_REL = Path("security/cve-triage.yaml")
 DEFAULT_OUT_REL = Path("output/cve-report")
+DEFAULT_NIXPRS_EXCLUDE_PACKAGES = ("linux",)
 
 TRIAGE_CSV_COLUMNS = (
     "vuln_id",
@@ -57,9 +58,9 @@ PIN_LOCK_UPDATED = "lock_updated"
 PIN_NIX_UNSTABLE = "nix_unstable"
 
 GH_TOKEN_HELP = """\
-Error: --nixprs is enabled by default, but neither GH_TOKEN nor GITHUB_TOKEN is set.
+Error: --nixprs was requested, but neither GH_TOKEN nor GITHUB_TOKEN is set.
 
-Configure a GitHub token before running `cve-report` / `cve`:
+Configure a GitHub token before running with `--nixprs`:
   - Local shell (Fish — `-x` is required so child processes inherit it):
       set -x GH_TOKEN (gh auth token)
   - Local shell (Bash):
@@ -67,8 +68,7 @@ Configure a GitHub token before running `cve-report` / `cve`:
   - On titan (ragenix secret):
       ragenix -e secrets/encrypted/cve-github-token.age
       (outside Fish, add `--rules secrets/rules.nix`; see docs/docs/reference/cve-report.md)
-  - Offline escape hatch (skips Nixpkgs PR link enrichment):
-      pass --no-nixprs
+  - Or omit `--nixprs` (the default for interactive runs) to skip GitHub PR link enrichment.
 """
 
 
@@ -1651,9 +1651,29 @@ def run_scan_phase(args: argparse.Namespace) -> dict[str, Any]:
     return unified
 
 
+def resolve_nixprs_enabled(args: argparse.Namespace) -> bool:
+    """Return True when --nixprs enrichment is enabled and not overridden."""
+    return bool(getattr(args, "nixprs", False)) and not bool(
+        getattr(args, "no_nixprs", False)
+    )
+
+
+def resolve_nixprs_exclude_packages(args: argparse.Namespace) -> list[str]:
+    """Return deduplicated package exclusions for --nixprs lookups."""
+    packages: list[str] = []
+    if not bool(getattr(args, "nixprs_include_linux", False)):
+        packages.extend(DEFAULT_NIXPRS_EXCLUDE_PACKAGES)
+    for pkg in getattr(args, "nixprs_exclude_package", []) or []:
+        text = str(pkg).strip()
+        if text and text not in packages:
+            packages.append(text)
+    return packages
+
+
 def run_report_phase(args: argparse.Namespace) -> dict[str, Any]:
     """Execute Phase 2 (report rendering + enrichment) from findings.json."""
-    nixprs_enabled = not args.no_nixprs
+    nixprs_enabled = resolve_nixprs_enabled(args)
+    nixprs_excludes = resolve_nixprs_exclude_packages(args)
     nixtracker_enabled = not args.no_nixtracker
 
     token = resolve_github_token(os.environ)
@@ -1701,7 +1721,7 @@ def run_report_phase(args: argparse.Namespace) -> dict[str, Any]:
             ]
             if nixprs_enabled:
                 cmd.append("--nixprs")
-                for pkg in args.nixprs_exclude_package:
+                for pkg in nixprs_excludes:
                     cmd.extend(["--nixprs-exclude-package", pkg])
             if nixtracker_enabled:
                 cmd.append("--nixtracker")
@@ -1794,9 +1814,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Minimum severity rendered in report.md (findings.json stays lossless).",
     )
     parser.add_argument(
+        "--nixprs",
+        action="store_true",
+        help=(
+            "Enable Nixpkgs PR link enrichment via GitHub Search API "
+            "(requires GH_TOKEN; slow on large closures; enabled by default on "
+            "titan's daily service)."
+        ),
+    )
+    parser.add_argument(
         "--no-nixprs",
         action="store_true",
-        help="Disable Nixpkgs PR link enrichment (offline escape hatch).",
+        help=(
+            "Disable Nixpkgs PR link enrichment "
+            "(default for interactive runs; overrides --nixprs)."
+        ),
     )
     parser.add_argument(
         "--no-nixtracker",
@@ -1804,10 +1836,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable tracker.security.nixos.org enrichment.",
     )
     parser.add_argument(
+        "--nixprs-include-linux",
+        action="store_true",
+        help=(
+            "Include linux kernel CVEs during --nixprs lookups "
+            "(excluded by default because linux accounts for thousands of CVEs)."
+        ),
+    )
+    parser.add_argument(
         "--nixprs-exclude-package",
         action="append",
         default=[],
-        help="Repeatable package name to skip during --nixprs lookups.",
+        help=(
+            "Repeatable package name to skip during --nixprs lookups "
+            "(linux is excluded by default unless --nixprs-include-linux is passed)."
+        ),
     )
     parser.add_argument(
         "--fail-on",
@@ -1848,7 +1891,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif mode == "scan":
             unified = run_scan_phase(args)
         else:
-            if not args.no_nixprs and not resolve_github_token(os.environ):
+            if resolve_nixprs_enabled(args) and not resolve_github_token(os.environ):
                 sys.stderr.write(GH_TOKEN_HELP)
                 raise CveError("Missing GH_TOKEN for --nixprs enrichment.")
             run_scan_phase(args)
