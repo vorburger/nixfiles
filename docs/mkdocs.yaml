@@ -25,6 +25,7 @@ nav:
   - References:
       - reference/monitoring.md
       - reference/power.md
+      - reference/tmp.md
       - reference/smart.md
       - reference/zfs.md
       - reference/backup.md

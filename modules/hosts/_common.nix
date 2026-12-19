@@ -25,6 +25,7 @@
     self.nixosModules.unfree
     self.nixosModules.fwupd-extra
     self.nixosModules.systemd-boot
+    self.nixosModules.tmp
     self.nixosModules.zram
     self.nixosModules.power
     self.nixosModules.samba-extra
@@ -54,6 +55,7 @@
   services.nix-extra.enable = lib.mkDefault true;
   services.fwupd-extra.enable = lib.mkDefault true;
   services.systemd-boot.enable = lib.mkDefault true;
+  services.tmp.enable = lib.mkDefault true;
   services.zram.enable = lib.mkDefault false;
   services.hello.enable = lib.mkDefault false;
   services.enola.enable = lib.mkDefault false;

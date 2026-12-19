@@ -92,6 +92,8 @@
 
 1. Monitor temperature of CPU and disks, and fan speed, on all hosts; alert if above certain threshold; log to Grafana
 
+1. Monitor and alert on `/tmp` (and root `/`) free space, since mid-uptime `/tmp` cleanup is disabled (see [tmp.md](docs/docs/reference/tmp.md))
+
 1. https://github.com/pdf/zfs_exporter
 
 ## Workstations & Laptops
