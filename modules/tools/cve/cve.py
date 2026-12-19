@@ -60,11 +60,13 @@ GH_TOKEN_HELP = """\
 Error: --nixprs is enabled by default, but neither GH_TOKEN nor GITHUB_TOKEN is set.
 
 Configure a GitHub token before running `cve-report` / `cve`:
-  - Local shell:
+  - Local shell (Fish — `-x` is required so child processes inherit it):
+      set -x GH_TOKEN (gh auth token)
+  - Local shell (Bash):
       export GH_TOKEN="$(gh auth token)"
   - On titan (ragenix secret):
-      ragenix --rules secrets/rules.nix -e secrets/encrypted/cve-github-token.age
-      (see docs/docs/reference/cve-report.md for full instructions)
+      ragenix -e secrets/encrypted/cve-github-token.age
+      (outside Fish, add `--rules secrets/rules.nix`; see docs/docs/reference/cve-report.md)
   - Offline escape hatch (skips Nixpkgs PR link enrichment):
       pass --no-nixprs
 """
