@@ -1,0 +1,1490 @@
+"""Multi-flake, channel-aware CVE scanner and reporter wrapping tiiuae/flakevuln."""
+
+import argparse
+import csv
+import fcntl
+import fnmatch
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+UNIFIED_SCHEMA_VERSION = 1
+SARIF_SCHEMA_URL = (
+    "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/"
+    "sarif-2.1/schema/sarif-schema-2.1.0.json"
+)
+UNSTABLE_REF = "github:NixOS/nixpkgs/nixos-unstable"
+DEFAULT_SYSTEM = "x86_64-linux"
+DEFAULT_TRIAGE_REL = Path("security/cve-triage.yaml")
+DEFAULT_OUT_REL = Path("output/cve-report")
+
+TRIAGE_CSV_COLUMNS = (
+    "vuln_id",
+    "whitelist",
+    "package",
+    "version_local",
+    "version_local_regex",
+    "version_nixpkgs",
+    "version_upstream",
+    "comment",
+    "review_comment",
+)
+TRIAGE_ALLOWED_FIELDS = frozenset(TRIAGE_CSV_COLUMNS)
+
+SEVERITY_ORDER = ("critical", "high", "medium", "low", "unknown")
+SEVERITY_RANK = {
+    "critical": 4,
+    "high": 3,
+    "medium": 2,
+    "low": 1,
+    "unknown": 0,
+}
+
+PIN_CURRENT = "current"
+PIN_LOCK_UPDATED = "lock_updated"
+PIN_NIX_UNSTABLE = "nix_unstable"
+
+GH_TOKEN_HELP = """\
+Error: --nixprs is enabled by default, but neither GH_TOKEN nor GITHUB_TOKEN is set.
+
+Configure a GitHub token before running `cve-report` / `cve`:
+  - Local shell:
+      export GH_TOKEN="$(gh auth token)"
+  - On titan (ragenix secret):
+      ragenix --rules secrets/rules.nix -e secrets/encrypted/cve-github-token.age
+      (see docs/docs/reference/cve-report.md for full instructions)
+  - Offline escape hatch (skips Nixpkgs PR link enrichment):
+      pass --no-nixprs
+"""
+
+
+class CveError(RuntimeError):
+    """Operational or configuration error (mapped to exit code 1)."""
+
+
+@dataclass(frozen=True)
+class TargetSpec:
+    """One flake output attribute discovered for scanning."""
+
+    group: str
+    flakeref: str
+    flake_dir: Path
+    sarif_location: str
+    input_name: str
+    unstable_ref: str
+    kind: str  # "host" | "package" | "devShell"
+    short_name: str
+    target_attr: str
+
+
+@dataclass(frozen=True)
+class ScanRunSpec:
+    """One concrete flakevuln scan invocation."""
+
+    run_id: str
+    group: str
+    flakeref: str
+    input_name: str
+    unstable_ref: str
+    targets: tuple[TargetSpec, ...]
+    sarif_location: str | None = None
+
+
+@dataclass
+class SummaryCounts:
+    """Aggregated vulnerability counts."""
+
+    critical: int = 0
+    high: int = 0
+    medium: int = 0
+    low: int = 0
+    unknown: int = 0
+    active_total: int = 0
+    fixable_by_lock_update: int = 0
+    fixed_in_unstable: int = 0
+    unfixed_upstream: int = 0
+    actionability_unknown: int = 0
+    whitelisted: int = 0
+    patched: int = 0
+    errors: int = 0
+
+    def add_severity(self, sev: str) -> None:
+        key = sev if sev in SEVERITY_RANK else "unknown"
+        setattr(self, key, getattr(self, key) + 1)
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "critical": self.critical,
+            "high": self.high,
+            "medium": self.medium,
+            "low": self.low,
+            "unknown": self.unknown,
+            "active_total": self.active_total,
+            "fixable_by_lock_update": self.fixable_by_lock_update,
+            "fixed_in_unstable": self.fixed_in_unstable,
+            "unfixed_upstream": self.unfixed_upstream,
+            "actionability_unknown": self.actionability_unknown,
+            "whitelisted": self.whitelisted,
+            "patched": self.patched,
+            "errors": self.errors,
+        }
+
+
+@dataclass
+class TriageData:
+    """Validated YAML triage data."""
+
+    source_path: Path
+    entries: list[dict[str, str]] = field(default_factory=list)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _safe_id(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-") or "target"
+
+
+def _strip_token_env(env: Mapping[str, str]) -> dict[str, str]:
+    clean = dict(env)
+    clean.pop("GH_TOKEN", None)
+    clean.pop("GITHUB_TOKEN", None)
+    return clean
+
+
+def resolve_github_token(env: Mapping[str, str]) -> str:
+    """Return non-empty GH_TOKEN or GITHUB_TOKEN from env, else empty string."""
+    return (env.get("GH_TOKEN") or env.get("GITHUB_TOKEN") or "").strip()
+
+
+def normalize_severity(value: Any) -> str:
+    """Normalize string or numeric CVSS severity to a canonical bucket."""
+    if value is None:
+        return "unknown"
+    text = str(value).strip().lower()
+    if not text or text == "nan":
+        return "unknown"
+    if text in {"critical", "high", "medium", "low"}:
+        return text
+    if text == "moderate":
+        return "medium"
+    if text in {"none", "info", "informational", "negligible"}:
+        return "low"
+    try:
+        score = float(text)
+    except ValueError:
+        return "unknown"
+    if score >= 9.0:
+        return "critical"
+    if score >= 7.0:
+        return "high"
+    if score >= 4.0:
+        return "medium"
+    if score > 0.0:
+        return "low"
+    return "unknown"
+
+
+def _is_whitelisted_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    return text in {"true", "1", "yes"}
+
+
+def _cell_str(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    return "" if text.lower() == "nan" else text
+
+
+def load_triage_yaml(path: Path) -> TriageData:
+    """Load and strictly validate security/cve-triage.yaml."""
+    if not path.exists():
+        raise CveError(f"Triage file not found: {path}")
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as err:
+        raise CveError(f"Failed to parse triage YAML {path}: {err}") from err
+    if raw is None:
+        return TriageData(source_path=path, entries=[])
+    if not isinstance(raw, dict):
+        raise CveError(f"Triage YAML {path} must be a mapping with an `entries` list.")
+    extra_top = set(raw.keys()) - {"entries"}
+    if extra_top:
+        raise CveError(
+            f"Triage YAML {path} contains unknown top-level key(s): "
+            f"{', '.join(sorted(extra_top))}"
+        )
+    raw_entries = raw.get("entries", [])
+    if not isinstance(raw_entries, list):
+        raise CveError(f"Triage YAML {path}: `entries` must be a list.")
+
+    entries: list[dict[str, str]] = []
+    for idx, item in enumerate(raw_entries):
+        if not isinstance(item, dict):
+            raise CveError(f"Triage YAML {path}: entries[{idx}] must be a mapping.")
+        unknown = set(item.keys()) - TRIAGE_ALLOWED_FIELDS
+        if unknown:
+            raise CveError(
+                f"Triage YAML {path}: entries[{idx}] has unknown field(s): "
+                f"{', '.join(sorted(unknown))}"
+            )
+        vuln_id = _cell_str(item.get("vuln_id"))
+        if not vuln_id:
+            raise CveError(
+                f"Triage YAML {path}: entries[{idx}] is missing non-empty `vuln_id`."
+            )
+        if "whitelist" not in item or not isinstance(item["whitelist"], bool):
+            raise CveError(
+                f"Triage YAML {path}: entries[{idx}] (`{vuln_id}`) must specify "
+                "boolean `whitelist: true` or `whitelist: false`."
+            )
+        row: dict[str, str] = {}
+        for col in TRIAGE_CSV_COLUMNS:
+            if col == "whitelist":
+                row[col] = "True" if item["whitelist"] else "False"
+            elif col == "vuln_id":
+                row[col] = vuln_id
+            else:
+                val = item.get(col)
+                row[col] = "" if val is None else str(val)
+        entries.append(row)
+    return TriageData(source_path=path, entries=entries)
+
+
+def write_triage_csv(data: TriageData, dest: Path) -> Path:
+    """Write validated triage entries as flakevuln-compatible CSV."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with dest.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(TRIAGE_CSV_COLUMNS))
+        writer.writeheader()
+        for entry in data.entries:
+            writer.writerow(entry)
+    return dest
+
+
+def detect_repo_root(explicit: Path | None) -> Path:
+    """Return explicit repo path, git top-level, or cwd."""
+    if explicit is not None:
+        return explicit.resolve()
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        top = proc.stdout.strip()
+        if top:
+            return Path(top).resolve()
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return Path.cwd().resolve()
+
+
+def get_git_info(repo: Path) -> tuple[str, bool]:
+    """Return (HEAD sha or '', is_dirty)."""
+    try:
+        rev_proc = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        status_proc = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return rev_proc.stdout.strip(), bool(status_proc.stdout.strip())
+    except (OSError, subprocess.CalledProcessError):
+        return "", False
+
+
+def discover_subflake_dirs(repo: Path) -> list[Path]:
+    """Return sorted sub-flake directories matching flakes/*/flake.nix."""
+    flakes_root = repo / "flakes"
+    if not flakes_root.is_dir():
+        return []
+    dirs: list[Path] = []
+    for entry in sorted(flakes_root.iterdir()):
+        if entry.is_dir() and (entry / "flake.nix").is_file():
+            dirs.append(entry.resolve())
+    return dirs
+
+
+def eval_flake_outputs(flake_dir: Path, system: str) -> dict[str, Any]:
+    """Inspect a flake's inputs, nixosConfigurations, packages, and devShells."""
+    expr = (
+        f'let f = builtins.getFlake "path:{flake_dir}"; '
+        f'sys = "{system}"; '
+        "in { "
+        "inputs = builtins.mapAttrs (_: i: toString i.outPath) (f.inputs or {}); "
+        "nixosConfigurations = builtins.mapAttrs (_: c: toString c.pkgs.path) "
+        "(f.nixosConfigurations or {}); "
+        "packages = builtins.attrNames ((f.packages or {}).${sys} or {}); "
+        "devShells = builtins.attrNames ((f.devShells or {}).${sys} or {}); "
+        "}"
+    )
+    proc = subprocess.run(
+        ["nix", "eval", "--json", "--impure", "--expr", expr],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=_strip_token_env(os.environ),
+    )
+    if proc.returncode != 0:
+        raise CveError(
+            f"Failed to discover outputs for {flake_dir}:\n"
+            f"{proc.stderr.strip() or proc.stdout.strip()}"
+        )
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as err:
+        raise CveError(f"Invalid JSON from nix eval for {flake_dir}: {err}") from err
+    if not isinstance(data, dict):
+        raise CveError(f"Unexpected nix eval payload for {flake_dir}")
+    return data
+
+
+def classify_nixpkgs_input(
+    pkgs_path: str, inputs_map: Mapping[str, str]
+) -> tuple[str, str]:
+    """Match a host's pkgs.path against flake inputs to determine channel name."""
+    for name, out_path in inputs_map.items():
+        if out_path == pkgs_path:
+            unstable = UNSTABLE_REF if name != "nixpkgs" else ""
+            return name, unstable
+    if "nixpkgs" in inputs_map:
+        return "nixpkgs", ""
+    return "nixpkgs", ""
+
+
+def _read_lock_nixpkgs_branch(flake_dir: Path, input_name: str) -> str:
+    """Best-effort check of flake.lock original.ref for an input."""
+    lock_path = flake_dir / "flake.lock"
+    if not lock_path.is_file():
+        return ""
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8"))
+        nodes = data.get("nodes", {})
+        root_inputs = nodes.get(data.get("root", "root"), {}).get("inputs", {})
+        node_key = root_inputs.get(input_name)
+        if isinstance(node_key, str):
+            original = nodes.get(node_key, {}).get("original", {})
+            return str(original.get("ref", ""))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    return ""
+
+
+def build_targets_from_eval(
+    *,
+    repo: Path,
+    flake_dir: Path,
+    label_prefix: str,
+    eval_data: Mapping[str, Any],
+    system: str,
+) -> list[TargetSpec]:
+    """Convert raw nix eval discovery output into TargetSpec records."""
+    rel_dir = flake_dir.relative_to(repo).as_posix() if flake_dir != repo else "."
+    sarif_location = "flake.nix" if rel_dir == "." else f"{rel_dir}/flake.nix"
+    flakeref = str(flake_dir)
+    inputs_map = eval_data.get("inputs") or {}
+    if not isinstance(inputs_map, dict):
+        inputs_map = {}
+
+    targets: list[TargetSpec] = []
+
+    hosts = eval_data.get("nixosConfigurations") or {}
+    for host in sorted(hosts.keys()):
+        pkgs_path = str(hosts[host])
+        input_name, unstable_ref = classify_nixpkgs_input(pkgs_path, inputs_map)
+        if not unstable_ref and input_name == "nixpkgs":
+            ref = _read_lock_nixpkgs_branch(flake_dir, input_name)
+            if ref and ref != "nixos-unstable" and "unstable" not in ref:
+                unstable_ref = UNSTABLE_REF
+        group = (
+            f"{label_prefix}-{input_name}" if label_prefix == "root" else label_prefix
+        )
+        targets.append(
+            TargetSpec(
+                group=group,
+                flakeref=flakeref,
+                flake_dir=flake_dir,
+                sarif_location=sarif_location,
+                input_name=input_name,
+                unstable_ref=unstable_ref,
+                kind="host",
+                short_name=host,
+                target_attr=(
+                    f"nixosConfigurations.{host}.config.system.build.toplevel"
+                ),
+            )
+        )
+
+    default_input = "nixpkgs"
+    default_unstable = ""
+    if default_input in inputs_map:
+        ref = _read_lock_nixpkgs_branch(flake_dir, default_input)
+        if ref and ref != "nixos-unstable" and "unstable" not in ref:
+            default_unstable = UNSTABLE_REF
+    default_group = (
+        f"{label_prefix}-nixpkgs" if label_prefix == "root" else label_prefix
+    )
+
+    for pkg in sorted(eval_data.get("packages") or []):
+        targets.append(
+            TargetSpec(
+                group=default_group,
+                flakeref=flakeref,
+                flake_dir=flake_dir,
+                sarif_location=sarif_location,
+                input_name=default_input,
+                unstable_ref=default_unstable,
+                kind="package",
+                short_name=pkg,
+                target_attr=f"packages.{system}.{pkg}",
+            )
+        )
+
+    for shell in sorted(eval_data.get("devShells") or []):
+        targets.append(
+            TargetSpec(
+                group=default_group,
+                flakeref=flakeref,
+                flake_dir=flake_dir,
+                sarif_location=sarif_location,
+                input_name=default_input,
+                unstable_ref=default_unstable,
+                kind="devShell",
+                short_name=shell,
+                target_attr=f"devShells.{system}.{shell}",
+            )
+        )
+
+    return targets
+
+
+def _target_match_tokens(target: TargetSpec, repo: Path) -> tuple[str, ...]:
+    rel_dir = (
+        target.flake_dir.relative_to(repo).as_posix()
+        if target.flake_dir != repo
+        else "root"
+    )
+    return (
+        target.group,
+        rel_dir,
+        target.short_name,
+        target.target_attr,
+        f"{rel_dir}:{target.short_name}",
+        f"{target.kind}:{target.short_name}",
+        f"{rel_dir}#{target.target_attr}",
+    )
+
+
+def _matches_any(target: TargetSpec, repo: Path, patterns: Sequence[str]) -> bool:
+    tokens = _target_match_tokens(target, repo)
+    for pattern in patterns:
+        for token in tokens:
+            if fnmatch.fnmatchcase(token, pattern):
+                return True
+    return False
+
+
+def filter_targets(
+    targets: Sequence[TargetSpec],
+    repo: Path,
+    only: Sequence[str],
+    exclude: Sequence[str],
+) -> list[TargetSpec]:
+    """Apply --only and --exclude glob filters."""
+    result: list[TargetSpec] = []
+    for target in targets:
+        if only and not _matches_any(target, repo, only):
+            continue
+        if exclude and _matches_any(target, repo, exclude):
+            continue
+        result.append(target)
+    return result
+
+
+def discover_all_targets(
+    repo: Path,
+    system: str,
+    only: Sequence[str] = (),
+    exclude: Sequence[str] = (),
+) -> list[TargetSpec]:
+    """Discover all targets in the root flake and flakes/*/ sub-flakes."""
+    targets: list[TargetSpec] = []
+    if (repo / "flake.nix").is_file():
+        root_eval = eval_flake_outputs(repo, system)
+        targets.extend(
+            build_targets_from_eval(
+                repo=repo,
+                flake_dir=repo,
+                label_prefix="root",
+                eval_data=root_eval,
+                system=system,
+            )
+        )
+    for subflake_dir in discover_subflake_dirs(repo):
+        label = f"flakes-{subflake_dir.name}"
+        sub_eval = eval_flake_outputs(subflake_dir, system)
+        targets.extend(
+            build_targets_from_eval(
+                repo=repo,
+                flake_dir=subflake_dir,
+                label_prefix=label,
+                eval_data=sub_eval,
+                system=system,
+            )
+        )
+    return filter_targets(targets, repo, only, exclude)
+
+
+def plan_scan_runs(
+    targets: Sequence[TargetSpec], *, sarif: bool, relock: bool
+) -> list[ScanRunSpec]:
+    """Group targets into flakevuln scan invocations."""
+    if sarif:
+        runs: list[ScanRunSpec] = []
+        used: set[str] = set()
+        for t in targets:
+            base = _safe_id(f"{t.group}__{t.kind}-{t.short_name}")
+            run_id = base
+            idx = 2
+            while run_id in used:
+                run_id = f"{base}-{idx}"
+                idx += 1
+            used.add(run_id)
+            runs.append(
+                ScanRunSpec(
+                    run_id=run_id,
+                    group=t.group,
+                    flakeref=t.flakeref,
+                    input_name=t.input_name,
+                    unstable_ref=t.unstable_ref if relock else "",
+                    targets=(t,),
+                    sarif_location=t.sarif_location,
+                )
+            )
+        return runs
+
+    grouped: dict[tuple[str, str, str, str], list[TargetSpec]] = {}
+    for t in targets:
+        unstable = t.unstable_ref if relock else ""
+        key = (t.group, t.flakeref, t.input_name, unstable)
+        grouped.setdefault(key, []).append(t)
+
+    runs = []
+    for (group, flakeref, input_name, unstable), group_targets in grouped.items():
+        runs.append(
+            ScanRunSpec(
+                run_id=_safe_id(group),
+                group=group,
+                flakeref=flakeref,
+                input_name=input_name,
+                unstable_ref=unstable,
+                targets=tuple(group_targets),
+                sarif_location=None,
+            )
+        )
+    return runs
+
+
+@contextmanager
+def scanner_cache_lock(env: Mapping[str, str]):
+    """Serialize scanner invocations across parallel worktrees via flock."""
+    cache_home = Path(env.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    lock_dir = cache_home / "nixfiles-cve"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / "scanner.lock"
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _comparison_enabled(raw: Mapping[str, Any], pintype: str) -> bool:
+    state = raw.get("comparison_state") or {}
+    if not isinstance(state, dict):
+        return False
+    entry = state.get(pintype)
+    return isinstance(entry, dict) and entry.get("show") is True
+
+
+def _completed_pin_set(raw: Mapping[str, Any]) -> set[tuple[str, str]]:
+    completed: set[tuple[str, str]] = set()
+    for item in raw.get("completed_scans") or []:
+        if isinstance(item, list) and len(item) == 3:
+            completed.add((str(item[1]), str(item[2])))
+    return completed
+
+
+def _parse_error_entries(raw: Mapping[str, Any]) -> list[dict[str, str]]:
+    errors: list[dict[str, str]] = []
+    raw_errors = raw.get("errors") or {}
+    if not isinstance(raw_errors, dict):
+        return errors
+    for key, msg in raw_errors.items():
+        target = ""
+        pintype = ""
+        try:
+            parsed = json.loads(key)
+            if isinstance(parsed, list) and len(parsed) == 3:
+                target = str(parsed[1])
+                pintype = str(parsed[2])
+        except json.JSONDecodeError:
+            pass
+        errors.append(
+            {
+                "key": str(key),
+                "target": target,
+                "pintype": pintype,
+                "message": str(msg),
+            }
+        )
+    return errors
+
+
+def _format_url(value: Any) -> str:
+    text = _cell_str(value)
+    return text if text.startswith(("http://", "https://")) else ""
+
+
+def aggregate_findings(
+    *,
+    repo: Path,
+    git_rev: str,
+    git_dirty: bool,
+    relock_enabled: bool,
+    triage_file: str | None,
+    run_records: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Aggregate per-run flakevuln schema-v2 JSON files into unified schema v1."""
+    overall = SummaryCounts()
+    groups_out: dict[str, dict[str, Any]] = {}
+    findings_out: list[dict[str, Any]] = []
+
+    for rec in run_records:
+        run_id = rec["run_id"]
+        group_name = rec["group"]
+        raw = rec["raw"]
+        raw_rel = rec["raw_rel"]
+        sarif_rel = rec.get("sarif_rel")
+        target_meta: dict[str, dict[str, str]] = rec.get("target_meta", {})
+
+        group_entry = groups_out.setdefault(
+            group_name,
+            {
+                "flakeref": str(raw.get("flakeref", rec.get("flakeref", ""))),
+                "input_name": str(raw.get("input_name", rec.get("input_name", ""))),
+                "unstable_ref": str(
+                    raw.get("unstable_ref", rec.get("unstable_ref", ""))
+                ),
+                "runs": [],
+                "targets": {},
+                "summary": SummaryCounts().to_dict(),
+                "errors": [],
+            },
+        )
+        group_entry["runs"].append(
+            {
+                "run_id": run_id,
+                "raw_file": raw_rel,
+                "sarif_file": sarif_rel,
+                "detail_readme": f"details/{run_id}/README.md",
+                "targets": list(target_meta.keys()),
+            }
+        )
+
+        group_summary = SummaryCounts(**group_entry["summary"])
+        errors = _parse_error_entries(raw)
+        if errors:
+            group_entry["errors"].extend(errors)
+            group_summary.errors += len(errors)
+            overall.errors += len(errors)
+
+        error_pins = {(e["target"], e["pintype"]) for e in errors}
+        completed = _completed_pin_set(raw)
+        lock_enabled = _comparison_enabled(raw, PIN_LOCK_UPDATED)
+        unstable_enabled = _comparison_enabled(raw, PIN_NIX_UNSTABLE)
+
+        scan_rows = raw.get("scan_rows") or []
+        keys_by_target_pin: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        current_rows_by_target: dict[str, list[dict[str, Any]]] = {}
+
+        for row in scan_rows:
+            if not isinstance(row, dict):
+                continue
+            target = str(row.get("target", ""))
+            pintype = str(row.get("pintype", ""))
+            vuln_id = _cell_str(row.get("vuln_id"))
+            package = _cell_str(row.get("package"))
+            if target and pintype and vuln_id and package:
+                keys_by_target_pin.setdefault((target, pintype), set()).add(
+                    (vuln_id, package)
+                )
+            if pintype == PIN_CURRENT:
+                current_rows_by_target.setdefault(target, []).append(row)
+
+        patched_by_target: dict[str, int] = {}
+        for ef in raw.get("evidence_findings") or []:
+            if (
+                isinstance(ef, dict)
+                and str(ef.get("pintype", "")) == PIN_CURRENT
+                and ef.get("suppressed_by_patch_evidence") is True
+            ):
+                t = str(ef.get("target", ""))
+                patched_by_target[t] = patched_by_target.get(t, 0) + 1
+
+        all_targets = list(
+            dict.fromkeys(
+                list(target_meta.keys())
+                + [
+                    str(pair[1])
+                    for pair in (raw.get("scanned_targets") or [])
+                    if isinstance(pair, list) and len(pair) == 2
+                ]
+                + list(current_rows_by_target.keys())
+            )
+        )
+
+        for target in all_targets:
+            t_meta = target_meta.get(target, {})
+            t_summary = SummaryCounts()
+            t_errors = [e for e in errors if e["target"] == target]
+            t_summary.errors = len(t_errors)
+            t_patched = patched_by_target.get(target, 0)
+            t_summary.patched = t_patched
+            group_summary.patched += t_patched
+            overall.patched += t_patched
+
+            lock_ok = (
+                lock_enabled
+                and (target, PIN_LOCK_UPDATED) in completed
+                and (target, PIN_LOCK_UPDATED) not in error_pins
+            )
+            unstable_ok = (
+                unstable_enabled
+                and (target, PIN_NIX_UNSTABLE) in completed
+                and (target, PIN_NIX_UNSTABLE) not in error_pins
+            )
+            lock_keys = keys_by_target_pin.get((target, PIN_LOCK_UPDATED), set())
+            unstable_keys = keys_by_target_pin.get((target, PIN_NIX_UNSTABLE), set())
+
+            for row in current_rows_by_target.get(target, []):
+                vuln_id = _cell_str(row.get("vuln_id"))
+                package = _cell_str(row.get("package"))
+                version = _cell_str(row.get("version_local"))
+                severity = normalize_severity(row.get("severity"))
+                whitelisted = _is_whitelisted_flag(row.get("whitelist", "False"))
+                comment = _cell_str(row.get("whitelist_comment"))
+                url = _format_url(row.get("url"))
+
+                key = (vuln_id, package)
+                if lock_ok and key not in lock_keys:
+                    actionability = "fixable_by_lock_update"
+                elif unstable_ok and key not in unstable_keys:
+                    actionability = "fixed_in_unstable"
+                elif lock_ok or unstable_ok:
+                    actionability = "unfixed_upstream"
+                else:
+                    actionability = "unknown"
+
+                if whitelisted:
+                    t_summary.whitelisted += 1
+                    group_summary.whitelisted += 1
+                    overall.whitelisted += 1
+                else:
+                    t_summary.active_total += 1
+                    t_summary.add_severity(severity)
+                    group_summary.active_total += 1
+                    group_summary.add_severity(severity)
+                    overall.active_total += 1
+                    overall.add_severity(severity)
+                    if actionability == "fixable_by_lock_update":
+                        t_summary.fixable_by_lock_update += 1
+                        group_summary.fixable_by_lock_update += 1
+                        overall.fixable_by_lock_update += 1
+                    elif actionability == "fixed_in_unstable":
+                        t_summary.fixed_in_unstable += 1
+                        group_summary.fixed_in_unstable += 1
+                        overall.fixed_in_unstable += 1
+                    elif actionability == "unfixed_upstream":
+                        t_summary.unfixed_upstream += 1
+                        group_summary.unfixed_upstream += 1
+                        overall.unfixed_upstream += 1
+                    else:
+                        t_summary.actionability_unknown += 1
+                        group_summary.actionability_unknown += 1
+                        overall.actionability_unknown += 1
+
+                findings_out.append(
+                    {
+                        "group": group_name,
+                        "run_id": run_id,
+                        "target": target,
+                        "kind": t_meta.get("kind", ""),
+                        "short_name": t_meta.get("short_name", target),
+                        "vuln_id": vuln_id,
+                        "severity": severity,
+                        "severity_raw": _cell_str(row.get("severity")),
+                        "package": package,
+                        "version": version,
+                        "actionability": actionability,
+                        "whitelisted": whitelisted,
+                        "comment": comment,
+                        "url": url,
+                        "flake_input": _cell_str(row.get("flake_input")),
+                        "patch_state": _cell_str(row.get("patch_state")),
+                        "detail_readme": f"details/{run_id}/README.md",
+                    }
+                )
+
+            group_entry["targets"][target] = {
+                "kind": t_meta.get("kind", ""),
+                "short_name": t_meta.get("short_name", target),
+                "run_id": run_id,
+                "detail_readme": f"details/{run_id}/README.md",
+                "summary": t_summary.to_dict(),
+                "errors": t_errors,
+            }
+
+        group_entry["summary"] = group_summary.to_dict()
+
+    findings_out.sort(
+        key=lambda f: (
+            -SEVERITY_RANK.get(f["severity"], 0),
+            f["actionability"] != "fixable_by_lock_update",
+            f["group"],
+            f["short_name"],
+            f["package"],
+            f["vuln_id"],
+        )
+    )
+
+    return {
+        "schema_version": UNIFIED_SCHEMA_VERSION,
+        "generated_at": _utc_now_iso(),
+        "repo": str(repo),
+        "git_rev": git_rev,
+        "git_dirty": git_dirty,
+        "relock_enabled": relock_enabled,
+        "triage_file": triage_file,
+        "summary": overall.to_dict(),
+        "groups": groups_out,
+        "findings": findings_out,
+    }
+
+
+def merge_sarif_files(sarif_paths: Sequence[Path], out_path: Path) -> Path:
+    """Merge multiple SARIF 2.1.0 documents into a single file."""
+    merged_runs: list[Any] = []
+    for path in sarif_paths:
+        if not path.is_file():
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        runs = data.get("runs") or []
+        if isinstance(runs, list):
+            merged_runs.extend(runs)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "$schema": SARIF_SCHEMA_URL,
+        "version": "2.1.0",
+        "runs": merged_runs,
+    }
+    tmp = out_path.with_name(f".{out_path.name}.tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(out_path)
+    return out_path
+
+
+def _md_escape(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ").strip()
+
+
+def _format_finding_table(findings: Sequence[Mapping[str, Any]]) -> list[str]:
+    if not findings:
+        return ["_None._", ""]
+    lines = [
+        "| Severity | Vuln | Package | Version | Target | Action | Details |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for f in findings:
+        vuln = _md_escape(f["vuln_id"])
+        if f.get("url"):
+            vuln = f"[{vuln}]({f['url']})"
+        detail = f"[report]({f['detail_readme']})"
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    _md_escape(f["severity"].upper()),
+                    vuln,
+                    f"`{_md_escape(f['package'])}`",
+                    f"`{_md_escape(f['version'])}`" if f.get("version") else "-",
+                    f"`{_md_escape(f['short_name'])}`",
+                    _md_escape(f["actionability"].replace("_", " ")),
+                    detail,
+                ]
+            )
+            + " |"
+        )
+    lines.append("")
+    return lines
+
+
+def render_report_md(
+    unified: Mapping[str, Any],
+    *,
+    min_severity: str = "unknown",
+) -> str:
+    """Render top-level Markdown report from unified findings.json."""
+    min_rank = SEVERITY_RANK.get(min_severity, 0)
+    summary = unified.get("summary") or {}
+    git_rev = str(unified.get("git_rev") or "")[:12] or "(unknown)"
+    dirty_tag = " (dirty)" if unified.get("git_dirty") else ""
+    mode = (
+        "re-lock diff" if unified.get("relock_enabled") else "pinned-only (--no-relock)"
+    )
+    triage = unified.get("triage_file") or "(none)"
+
+    lines = [
+        "# Nixfiles CVE Vulnerability Report",
+        "",
+        f"- **Generated:** `{unified.get('generated_at', '')}`",
+        f"- **Git revision:** `{git_rev}{dirty_tag}`",
+        f"- **Scan mode:** {mode}",
+        f"- **Triage file:** `{triage}`",
+        f"- **Minimum rendered severity:** `{min_severity}`",
+        "",
+        "## Executive Summary",
+        "",
+        "| Total Active | Critical | High | Medium | Low | Unknown | Fixable by Lock Update | Fixed in Unstable | Whitelisted | Patched | Errors |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        (
+            f"| {summary.get('active_total', 0)} "
+            f"| {summary.get('critical', 0)} "
+            f"| {summary.get('high', 0)} "
+            f"| {summary.get('medium', 0)} "
+            f"| {summary.get('low', 0)} "
+            f"| {summary.get('unknown', 0)} "
+            f"| {summary.get('fixable_by_lock_update', 0)} "
+            f"| {summary.get('fixed_in_unstable', 0)} "
+            f"| {summary.get('whitelisted', 0)} "
+            f"| {summary.get('patched', 0)} "
+            f"| {summary.get('errors', 0)} |"
+        ),
+        "",
+        "### By Group & Target",
+        "",
+        "| Group | Target | Kind | Critical | High | Medium | Low | Unknown | Fixable | Whitelisted | Patched | Errors | Details |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+
+    all_errors: list[tuple[str, str, str]] = []
+    groups = unified.get("groups") or {}
+    for group_name, group_data in sorted(groups.items()):
+        for err in group_data.get("errors") or []:
+            all_errors.append(
+                (group_name, str(err.get("target", "")), str(err.get("message", "")))
+            )
+        targets = group_data.get("targets") or {}
+        for target_data in sorted(
+            targets.values(), key=lambda t: (t.get("kind", ""), t.get("short_name", ""))
+        ):
+            s = target_data.get("summary") or {}
+            lines.append(
+                "| "
+                + " | ".join(
+                    [
+                        f"`{_md_escape(group_name)}`",
+                        f"`{_md_escape(target_data.get('short_name', ''))}`",
+                        _md_escape(target_data.get("kind", "")),
+                        str(s.get("critical", 0)),
+                        str(s.get("high", 0)),
+                        str(s.get("medium", 0)),
+                        str(s.get("low", 0)),
+                        str(s.get("unknown", 0)),
+                        str(s.get("fixable_by_lock_update", 0)),
+                        str(s.get("whitelisted", 0)),
+                        str(s.get("patched", 0)),
+                        str(s.get("errors", 0)),
+                        f"[details]({target_data.get('detail_readme', '')})",
+                    ]
+                )
+                + " |"
+            )
+    lines.append("")
+
+    if all_errors:
+        lines.extend(["## Scan Errors", ""])
+        for group_name, target_name, message in all_errors:
+            lines.append(
+                f"- **`{_md_escape(group_name)}` / `{_md_escape(target_name)}`:** "
+                f"{_md_escape(message)}"
+            )
+        lines.append("")
+
+    all_findings = list(unified.get("findings") or [])
+    active = [
+        f
+        for f in all_findings
+        if not f.get("whitelisted")
+        and SEVERITY_RANK.get(str(f.get("severity", "unknown")), 0) >= min_rank
+    ]
+    whitelisted = [f for f in all_findings if f.get("whitelisted")]
+
+    fixable = [f for f in active if f.get("actionability") == "fixable_by_lock_update"]
+    in_unstable = [f for f in active if f.get("actionability") == "fixed_in_unstable"]
+
+    lines.extend(
+        [
+            "## Actionable Now (Fixed by `nix flake update`)",
+            "",
+        ]
+    )
+    lines.extend(_format_finding_table(fixable))
+
+    lines.extend(
+        [
+            "## Fixed in `nixos-unstable` (Stable Hosts)",
+            "",
+        ]
+    )
+    lines.extend(_format_finding_table(in_unstable))
+
+    lines.extend(["## Active Findings by Severity", ""])
+    for sev in SEVERITY_ORDER:
+        if SEVERITY_RANK[sev] < min_rank:
+            continue
+        bucket = [f for f in active if f.get("severity") == sev]
+        if not bucket:
+            continue
+        lines.extend([f"### {sev.capitalize()} ({len(bucket)})", ""])
+        lines.extend(_format_finding_table(bucket))
+    if not active:
+        lines.extend(["_No active findings at or above the configured threshold._", ""])
+
+    lines.extend(
+        [
+            "## Whitelisted & Patched Summary",
+            "",
+            f"- **Whitelisted (from triage file):** {len(whitelisted)}",
+            f"- **Suppressed by Nix derivation patch evidence:** {summary.get('patched', 0)}",
+            "",
+            "Per-target derivation patch evidence and enrichment tables live under `details/`.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def evaluate_exit_code(
+    unified: Mapping[str, Any],
+    *,
+    fail_on: str | None = None,
+    fail_on_actionable: bool = False,
+) -> int:
+    """Return 0 (pass) or 2 (threshold triggered)."""
+    if fail_on is None and not fail_on_actionable:
+        return 0
+    for f in unified.get("findings") or []:
+        if f.get("whitelisted"):
+            continue
+        if fail_on_actionable and f.get("actionability") == "fixable_by_lock_update":
+            return 2
+        if fail_on is not None:
+            if fail_on == "any":
+                return 2
+            threshold = SEVERITY_RANK.get(fail_on, 0)
+            if SEVERITY_RANK.get(str(f.get("severity", "unknown")), 0) >= threshold:
+                return 2
+    return 0
+
+
+def run_scan_phase(args: argparse.Namespace) -> dict[str, Any]:
+    """Execute Phase 1 (token-free scan) and write unified findings.json."""
+    repo = detect_repo_root(args.repo)
+    out_dir = (args.out or (repo / DEFAULT_OUT_REL)).resolve()
+    raw_dir = out_dir / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    # Remove stale raw artifacts from prior runs so report never mixes generations.
+    for old_file in raw_dir.iterdir():
+        if old_file.is_file():
+            old_file.unlink()
+
+    triage_path: Path | None = None
+    triage_data: TriageData | None = None
+    if args.triage is not None:
+        triage_path = args.triage.resolve()
+        triage_data = load_triage_yaml(triage_path)
+    else:
+        candidate = repo / DEFAULT_TRIAGE_REL
+        if candidate.is_file():
+            triage_path = candidate.resolve()
+            triage_data = load_triage_yaml(triage_path)
+
+    targets = discover_all_targets(
+        repo=repo,
+        system=args.system,
+        only=args.only,
+        exclude=args.exclude,
+    )
+    if not targets:
+        raise CveError("No flake targets matched the current discovery/filter rules.")
+
+    relock_enabled = not args.no_relock
+    runs = plan_scan_runs(targets, sarif=args.sarif, relock=relock_enabled)
+    scan_env = _strip_token_env(os.environ)
+
+    scanner_bin = "flakevuln" if relock_enabled else "flakevuln-pinned"
+    if shutil.which(scanner_bin) is None:
+        raise CveError(f"Required executable not found on PATH: {scanner_bin}")
+
+    run_records: list[dict[str, Any]] = []
+    sarif_files: list[Path] = []
+
+    with tempfile.TemporaryDirectory(prefix="nixfiles-cve-") as tmpdir:
+        whitelist_csv: Path | None = None
+        if triage_data is not None and triage_data.entries:
+            whitelist_csv = write_triage_csv(
+                triage_data, Path(tmpdir) / "manual_analysis.csv"
+            )
+
+        with scanner_cache_lock(scan_env):
+            for run_spec in runs:
+                raw_json_path = raw_dir / f"{run_spec.run_id}.json"
+                if relock_enabled:
+                    cmd = [
+                        "flakevuln",
+                        "scan",
+                        "-f",
+                        run_spec.flakeref,
+                        "--input-name",
+                        run_spec.input_name,
+                        "--findings",
+                        str(raw_json_path),
+                        "--verbose",
+                        str(args.verbose),
+                    ]
+                    if run_spec.unstable_ref:
+                        cmd.extend(["--unstable-ref", run_spec.unstable_ref])
+                else:
+                    cmd = [
+                        "flakevuln-pinned",
+                        "-f",
+                        run_spec.flakeref,
+                        "--input-name",
+                        run_spec.input_name,
+                        "--findings",
+                        str(raw_json_path),
+                        "--verbose",
+                        str(args.verbose),
+                    ]
+
+                for target in run_spec.targets:
+                    cmd.extend(["-t", target.target_attr])
+                if whitelist_csv is not None:
+                    cmd.extend(["-w", str(whitelist_csv)])
+                if args.strict_scanner:
+                    cmd.append("--strict-scanner")
+
+                sarif_rel: str | None = None
+                if args.sarif:
+                    sarif_path = raw_dir / f"{run_spec.run_id}.sarif"
+                    cmd.extend(
+                        [
+                            "--sarif",
+                            str(sarif_path),
+                            "--sarif-location",
+                            run_spec.sarif_location or "flake.nix",
+                        ]
+                    )
+                    sarif_files.append(sarif_path)
+                    sarif_rel = f"raw/{run_spec.run_id}.sarif"
+
+                proc = subprocess.run(cmd, check=False, env=scan_env)
+                if proc.returncode != 0:
+                    raise CveError(
+                        f"Scan failed for {run_spec.run_id} (exit {proc.returncode})."
+                    )
+                if not raw_json_path.is_file():
+                    raise CveError(
+                        f"Expected findings file was not created: {raw_json_path}"
+                    )
+                raw = json.loads(raw_json_path.read_text(encoding="utf-8"))
+                run_records.append(
+                    {
+                        "run_id": run_spec.run_id,
+                        "group": run_spec.group,
+                        "flakeref": run_spec.flakeref,
+                        "input_name": run_spec.input_name,
+                        "unstable_ref": run_spec.unstable_ref,
+                        "raw": raw,
+                        "raw_rel": f"raw/{run_spec.run_id}.json",
+                        "sarif_rel": sarif_rel,
+                        "target_meta": {
+                            t.target_attr: {
+                                "kind": t.kind,
+                                "short_name": t.short_name,
+                            }
+                            for t in run_spec.targets
+                        },
+                    }
+                )
+
+    git_rev, git_dirty = get_git_info(repo)
+    triage_label = (
+        triage_path.relative_to(repo).as_posix()
+        if triage_path is not None and triage_path.is_relative_to(repo)
+        else (str(triage_path) if triage_path is not None else None)
+    )
+    unified = aggregate_findings(
+        repo=repo,
+        git_rev=git_rev,
+        git_dirty=git_dirty,
+        relock_enabled=relock_enabled,
+        triage_file=triage_label,
+        run_records=run_records,
+    )
+
+    findings_path = out_dir / "findings.json"
+    tmp_path = out_dir / ".findings.json.tmp"
+    tmp_path.write_text(json.dumps(unified, indent=2) + "\n", encoding="utf-8")
+    tmp_path.replace(findings_path)
+
+    if args.sarif:
+        merge_sarif_files(sarif_files, out_dir / "vulns.sarif")
+
+    print(f"Wrote unified findings: {findings_path}")
+    return unified
+
+
+def run_report_phase(args: argparse.Namespace) -> dict[str, Any]:
+    """Execute Phase 2 (report rendering + enrichment) from findings.json."""
+    nixprs_enabled = not args.no_nixprs
+    nixtracker_enabled = not args.no_nixtracker
+
+    token = resolve_github_token(os.environ)
+    if nixprs_enabled and not token:
+        sys.stderr.write(GH_TOKEN_HELP)
+        raise CveError("Missing GH_TOKEN for --nixprs enrichment.")
+
+    repo = detect_repo_root(args.repo)
+    out_dir = (args.out or (repo / DEFAULT_OUT_REL)).resolve()
+    findings_path = out_dir / "findings.json"
+    if not findings_path.is_file():
+        raise CveError(
+            f"Missing unified findings file: {findings_path} (run `cve-scan` first)."
+        )
+    unified = json.loads(findings_path.read_text(encoding="utf-8"))
+
+    if shutil.which("flakevuln") is None:
+        raise CveError("Required executable not found on PATH: flakevuln")
+
+    details_root = out_dir / "details"
+    if details_root.exists():
+        shutil.rmtree(details_root)
+    details_root.mkdir(parents=True, exist_ok=True)
+
+    report_env = dict(os.environ)
+    if nixprs_enabled:
+        report_env["GH_TOKEN"] = token
+
+    for group_data in (unified.get("groups") or {}).values():
+        for run_info in group_data.get("runs") or []:
+            run_id = run_info["run_id"]
+            raw_path = out_dir / run_info["raw_file"]
+            if not raw_path.is_file():
+                raise CveError(f"Missing raw findings file: {raw_path}")
+            detail_dir = details_root / run_id
+            cmd = [
+                "flakevuln",
+                "report",
+                "--findings",
+                str(raw_path),
+                "--outdir",
+                str(detail_dir),
+                "--verbose",
+                str(args.verbose),
+            ]
+            if nixprs_enabled:
+                cmd.append("--nixprs")
+                for pkg in args.nixprs_exclude_package:
+                    cmd.extend(["--nixprs-exclude-package", pkg])
+            if nixtracker_enabled:
+                cmd.append("--nixtracker")
+            proc = subprocess.run(cmd, check=False, env=report_env)
+            if proc.returncode != 0:
+                raise CveError(
+                    f"Report rendering failed for {run_id} (exit {proc.returncode})."
+                )
+
+    report_md = render_report_md(unified, min_severity=args.min_severity)
+    report_path = out_dir / "report.md"
+    tmp_path = out_dir / ".report.md.tmp"
+    tmp_path.write_text(report_md, encoding="utf-8")
+    tmp_path.replace(report_path)
+
+    print(f"Wrote Markdown report: {report_path}")
+    return unified
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Discover, scan, and report CVE vulnerabilities across nixfiles "
+            "and flakes/*/ using tiiuae/flakevuln."
+        )
+    )
+    parser.add_argument(
+        "mode",
+        nargs="?",
+        choices=("scan", "report", "run"),
+        help="Execution mode (defaults based on invoked binary name).",
+    )
+    parser.add_argument(
+        "--repo", type=Path, help="Repository root (default: git top-level or cwd)."
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        help="Output directory (default: <repo>/output/cve-report).",
+    )
+    parser.add_argument(
+        "--triage",
+        type=Path,
+        help="YAML triage file (default: <repo>/security/cve-triage.yaml if present).",
+    )
+    parser.add_argument(
+        "--system",
+        default=DEFAULT_SYSTEM,
+        help=f"Nix system attribute to inspect (default: {DEFAULT_SYSTEM}).",
+    )
+    parser.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        help="Repeatable glob filter matching group, flake, host/output, or target.",
+    )
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="Repeatable glob filter excluding matching targets.",
+    )
+    parser.add_argument(
+        "--no-relock",
+        action="store_true",
+        help="Skip upstream re-lock and unstable comparisons (pinned flake.lock only).",
+    )
+    parser.add_argument(
+        "--sarif",
+        action="store_true",
+        help="Export merged SARIF 2.1.0 to <out>/vulns.sarif (scans 1 target per run).",
+    )
+    parser.add_argument(
+        "--strict-scanner",
+        action="store_true",
+        help="Forward --strict-scanner to flakevuln.",
+    )
+    parser.add_argument(
+        "--min-severity",
+        choices=SEVERITY_ORDER,
+        default="unknown",
+        help="Minimum severity rendered in report.md (findings.json stays lossless).",
+    )
+    parser.add_argument(
+        "--no-nixprs",
+        action="store_true",
+        help="Disable Nixpkgs PR link enrichment (offline escape hatch).",
+    )
+    parser.add_argument(
+        "--no-nixtracker",
+        action="store_true",
+        help="Disable tracker.security.nixos.org enrichment.",
+    )
+    parser.add_argument(
+        "--nixprs-exclude-package",
+        action="append",
+        default=[],
+        help="Repeatable package name to skip during --nixprs lookups.",
+    )
+    parser.add_argument(
+        "--fail-on",
+        choices=("critical", "high", "medium", "low", "any"),
+        help="Exit 2 if unwhitelisted active findings meet or exceed severity.",
+    )
+    parser.add_argument(
+        "--fail-on-actionable",
+        action="store_true",
+        help="Exit 2 if unwhitelisted active findings are fixed by lock update.",
+    )
+    parser.add_argument(
+        "--verbose",
+        type=int,
+        default=1,
+        help="Verbosity passed to flakevuln (0-3, default: 1).",
+    )
+    return parser
+
+
+def infer_default_mode(argv0: str) -> str:
+    base = Path(argv0).name
+    if base.endswith("cve-scan"):
+        return "scan"
+    if base.endswith("cve-report"):
+        return "report"
+    return "run"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    mode = args.mode or infer_default_mode(sys.argv[0])
+
+    try:
+        if mode == "report":
+            unified = run_report_phase(args)
+        elif mode == "scan":
+            unified = run_scan_phase(args)
+        else:
+            if not args.no_nixprs and not resolve_github_token(os.environ):
+                sys.stderr.write(GH_TOKEN_HELP)
+                raise CveError("Missing GH_TOKEN for --nixprs enrichment.")
+            run_scan_phase(args)
+            unified = run_report_phase(args)
+    except CveError as err:
+        print(str(err), file=sys.stderr)
+        return 1
+
+    return evaluate_exit_code(
+        unified,
+        fail_on=args.fail_on,
+        fail_on_actionable=args.fail_on_actionable,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

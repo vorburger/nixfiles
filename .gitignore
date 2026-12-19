@@ -27,3 +27,6 @@ flakes/java/.vscode/settings.json
 
 # Worktrees
 .worktrees/
+
+# Generated outputs (e.g. CVE reports)
+output/

@@ -46,6 +46,7 @@
     self.nixosModules.wireguard
     self.nixosModules.vsc-tunnel
     self.nixosModules.openscreen
+    self.nixosModules.cve-report
   ];
 
   services.locale-ch.enable = lib.mkDefault true;
@@ -68,6 +69,7 @@
   services.pocket-id-extra.enable = lib.mkDefault false;
   services.tinyauth-extra.enable = lib.mkDefault false;
   programs.openscreen.enable = lib.mkDefault false;
+  services.cve-report.enable = lib.mkDefault false;
 
   hardware.cpu.amd.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;
   hardware.cpu.intel.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;

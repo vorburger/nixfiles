@@ -164,6 +164,15 @@
 
 1. Split personal nixfiles hosts from re-usable nix modules into a separate repo; use [Modular Services](https://nixos.org/manual/nixos/unstable/#modular-services)
 
+1. Upstream the local CVE scanner wrappers in `modules/tools/cve/` (`cve.py`, `flakevuln_pinned.py`, `test_cve.py`) into [`tiiuae/flakevuln`](https://github.com/tiiuae/flakevuln) / [`tiiuae/sbomnix`](https://github.com/tiiuae/sbomnix) so those scripts can eventually be removed (details in [reference/cve-report.md#upstream-contribution-roadmap](reference/cve-report.md#upstream-contribution-roadmap)):
+   - Add multi-flake workspace aggregation & automatic output discovery (`nixosConfigurations`, `packages`, `devShells`, and `flakes/*/`) with per-target `--input-name` channel grouping.
+   - Add a native `--no-relock` CLI flag to `flakevuln scan` (eliminating `flakevuln_pinned.py`).
+   - Support multi-target `--sarif` export in a single `flakevuln scan` invocation.
+   - Support YAML / OpenVEX whitelist files alongside `manual_analysis.csv`.
+   - Fix `_overlay_tracked_worktree` to `git add` newly staged files in the disposable snapshot clone (so uncommitted new `.nix` files are visible to Nix).
+   - Add an optional runtime-only closure mode alongside `--buildtime`.
+   - Package `flakevuln` in `nixpkgs` and add `follows` in `tiiuae/sbomnix` for `git-hooks-nix` and `vulnix/treefmt-nix` (eliminating the nested `follows` workaround in `modules/tools/cve.nix`).
+
 ## Machines
 
 1. `nixos-rebuild ... --specialisation XYZ` for different use cases?
