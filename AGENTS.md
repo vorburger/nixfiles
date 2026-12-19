@@ -36,3 +36,8 @@
   - Use native `git worktree` commands directly rather than interactive shell wrappers (like `gwt`).
   - Run flake checks (`nix develop --command nix-fast-build --fail-fast --flake .#checks.x86_64-linux`) within the worktree root.
   - Subagents running parallel code changes should use isolated workspaces (`Workspace: 'share'` or separate `.worktrees/`).
+
+- **GitHub MCP & Machine Account**:
+  - Always use the `github` MCP server (backed by the dedicated GitHub Machine Account via `modules/tools/antigravity.nix`) for GitHub operations. Never ask the user to run `gh auth login`; the `gh` CLI is intentionally removed.
+  - Always obtain explicit user confirmation before posting any issue, comment, review, or pull request on GitHub.
+  - Whenever any `github` MCP tool call returns `401 Bad credentials` (or unauthorized), immediately and prominently inform the user that `/run/secrets/github-mcp-pat` has expired or been revoked, and provide the renewal command (`ragenix -e secrets/encrypted/github-mcp-pat.age` followed by `nh os switch .`).

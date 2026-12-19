@@ -45,6 +45,7 @@ nav:
       - reference/yubikey.md
       - reference/age.md
       - reference/secrets.md
+      - reference/github-mcp.md
       - reference/sso.md
       - reference/wireguard.md
       - reference/enola.md
