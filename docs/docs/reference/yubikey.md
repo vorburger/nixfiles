@@ -41,7 +41,9 @@ The U2F configuration is handled by `modules/services/pam-u2f.nix`, which enable
 
 - `security.pam.u2f.control = "sufficient"`: Setting the control rule to `sufficient` ensures that a successful YubiKey touch is enough on its own to authenticate privilege requests, bypassing the password prompt.
 - `security.pam.u2f.settings.cue = true`: This displays a cue message (`Please touch the device.`) during CLI authentication so you know when to press the key.
-- `services.pam-u2f.requireSeat = true`: By default, U2F authentication is conditionally restricted to local sessions that possess a physical seat (local console or graphical desktop, verified via `loginctl show-session self -p Seat`). When connected remotely (e.g. over SSH), the U2F prompt is skipped so commands like `sudo` fall back directly to password authentication rather than hanging waiting for a physical key touch on the remote machine.
+- `services.pam-u2f.requireSeat = true`: By default, U2F authentication is restricted to local sessions on a physical seat so remote commands like `sudo` fall back directly to password authentication rather than hanging waiting for a physical key touch. The `check-u2f-seat` helper performs a two-stage check:
+  1. First, if the caller directly belongs to a `systemd-logind` session (`loginctl show-session self`), it trusts that session directly: local console/VT sessions (`Seat` set and `Remote=no`) proceed with U2F, while remote sessions (e.g., SSH where `Remote=yes` and `Seat` is empty) skip U2F immediately even if a local desktop session is also logged in.
+  2. Otherwise (normal for GNOME/systemd-managed desktop apps and terminals running under `user@<uid>.service`, as well as `polkit-1` and `systemd-run0`), it checks whether the user has an active, unlocked local physical seat session (`Active=yes` and `LockedHint!=yes`). Remote system services such as `vsc-tunnel.service` (neither in a `session-*.scope` nor under `user@*.service`) always skip U2F.
 
 ---
 
