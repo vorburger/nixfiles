@@ -72,8 +72,10 @@ nix flake update antigravity
 Now you can perform your normal NixOS rebuild. Nix will build the package using your local modified repository code:
 
 ```bash
-sudo nixos-rebuild switch --flake .
+nh os switch .
 ```
+
+_(On a vanilla NixOS system without `nh`, run `nixos-rebuild switch --flake . --sudo`.)_
 
 ---
 

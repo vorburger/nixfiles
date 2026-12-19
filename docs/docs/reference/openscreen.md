@@ -97,7 +97,7 @@ Systemd's `logind` assigns dynamic POSIX ACLs (`setfacl`) on mouse and touchpad 
 > [!NOTE]
 > The rule is placed at priority 70 via `services.udev.packages` rather than `services.udev.extraRules` (which generates `99-local.rules`), because systemd's seat assignment (`71-seat.rules`) and ACL evaluation (`73-seat-late.rules`) run at 71 and 73.
 >
-> When enabling the option on an already-running system, `nixos-rebuild switch` reloads rule definitions but does not re-evaluate already-connected devices. To apply ACLs immediately without logging out or rebooting, unplug and replug your mouse or run:
+> When enabling the option on an already-running system, `nh os switch` reloads rule definitions but does not re-evaluate already-connected devices. To apply ACLs immediately without logging out or rebooting, unplug and replug your mouse or run:
 >
 > ```bash
 > sudo udevadm trigger --subsystem-match=input

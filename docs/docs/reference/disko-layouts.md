@@ -110,7 +110,7 @@ When installing on physical hardware (e.g., using `nixos-anywhere` or the manual
 ## Updating or Changing Disko Layouts on Existing Hosts
 
 > [!WARNING]
-> Running `nixos-rebuild switch --flake .#<host> --target-host <host> --sudo --ask-sudo-password` (or similar) after modifying a host's Disko partition layout will completely break the target system.
+> Running `nh os switch` or `nixos-rebuild switch --flake .#<host> --target-host <host> --sudo --ask-sudo-password` (or similar) after modifying a host's Disko partition layout will completely break the target system.
 >
 > NixOS's `nixos-rebuild` tries to mount new systems according to `/etc/fstab` and reload system services. However, it cannot dynamically re-partition or format mounted, active drives on a running system. Disko does not detect active layout mismatches to fail gracefully, which causes the rebuild process to crash, leaving filesystems unmounted and rendering the host unbootable.
 

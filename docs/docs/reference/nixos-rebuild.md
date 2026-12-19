@@ -12,11 +12,25 @@
 
 ## Local
 
-    nixos-rebuild switch --flake .#myhostname
+Prefer [`nh`](https://github.com/nix-community/nh) so flake evaluation runs as your regular user (using your user's Nix config and eval cache) and only elevates for activation:
 
-Or, historically: Edit `/etc/nixos/configuration.nix` and `sudo nixos-rebuild switch`.
+    nh os switch .
+
+For fast local iteration on uncommitted or unpushed changes (including inside a Git worktree), use `nos` (defined in `modules/services/nix-extra.nix`). Use `nrs` (from dotfiles) when you want to enforce a clean, pushed `nixfiles` branch before switching.
+
+`modules/services/nix-extra.nix` intentionally wraps `nixos-rebuild` to fail fast if invoked under `sudo` (which evaluates the flake as `root` instead of your user). If you need to invoke `nixos-rebuild` directly, pass `--sudo` instead of prefixing `sudo`:
+
+    nixos-rebuild switch --flake . --sudo
+
+Or, historically: Edit `/etc/nixos/configuration.nix` and `nixos-rebuild switch --sudo`.
 
 ## Remote
+
+    nh os switch . -H $HOSTNEW --target-host $HOSTNEW
+
+If interactive remote `sudo` password prompting is needed, fall back to:
+
+    nixos-rebuild switch --flake .#$HOSTNEW --target-host $HOSTNEW --sudo --ask-sudo-password
 
 - https://www.haskellforall.com/2023/01/announcing-nixos-rebuild-new-deployment.html
 
@@ -58,6 +72,16 @@ When `nrs` (`nh os switch`) fails during user/systemd unit activation (e.g. `war
 To make the new configuration active on next boot without failing on live unit restarts, use `boot` instead of `switch`:
 
     nh os boot .
+
+### Interactive `nixConfig` trust prompts (`do you want to allow configuration setting ...`)
+
+Nix/Lix prompts for any non-allowlisted `nixConfig` setting declared in `flake.nix` (even if `/etc/nix/nix.conf` or the built-in default already sets the same value). Only a small built-in allowlist (such as `bash-prompt*`, `flake-registry`, and `commit-lock-file-summary`) is accepted silently.
+
+Running `sudo nixos-rebuild switch --flake .` hits this especially hard because it evaluates the flake as **`root`**, which ignores `~/.config/nix/nix.conf` and `~/.local/share/nix/trusted-settings.json` and instead checks `/etc/nix/nix.conf` and `/root/.local/share/nix/trusted-settings.json` (and may prompt twice due to `nixos-rebuild-ng`'s `reexec` pass).
+
+**Do not** enable `accept-flake-config = true` globally in `/etc/nix/nix.conf` / `nix.settings` — Lix warns that doing so may allow any untrusted flake to gain root.
+
+**Fix:** Keep `nixConfig` in `flake.nix` (via `modules/tools/flake-file.nix`) minimal (only settings that genuinely belong per-flake, like `abort-on-warn = true`), and always run `nh os switch .` (or `nos` / `nixos-rebuild --sudo`) instead of `sudo nixos-rebuild`.
 
 ### Hash mismatch in fixed-output derivation
 

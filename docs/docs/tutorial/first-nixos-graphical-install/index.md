@@ -31,7 +31,7 @@ Let's enable SSH access! Edit `/etc/nixos/configuration.nix` and uncomment the f
 services.openssh.enable = true;
 ```
 
-Run `sudo nixos-rebuild switch` to apply the changes.
+Run `nixos-rebuild switch --sudo` to apply the changes.
 
 Test that SSH is working by connecting locally from the VM to itself:
 
@@ -62,7 +62,7 @@ environment.systemPackages = with pkgs; [
 Note that NixOS has `environment.systemPackages` as well as a `packages` in the `users.users.<your-username>` section.
 We're using `environment.systemPackages` here to install packages system-wide for now, and will revisit user-specific packages later.
 
-After editing, run `sudo nixos-rebuild switch` again; you now have `git` and `fish` installed.
+After editing, run `nixos-rebuild switch --sudo` again; you now have `git` and `fish` installed.
 
 ## Git
 

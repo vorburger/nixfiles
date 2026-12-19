@@ -8,7 +8,9 @@ in
     description = "extra Nix configuration (flakes, etc.)";
     content =
       {
+        config,
         inputs,
+        lib,
         pkgs,
         ...
       }:
@@ -64,6 +66,50 @@ in
           pkgs.nh # https://github.com/nix-community/nh
           pkgs.nix-output-monitor
           inputs.nix-fast-build.packages.${pkgs.stdenv.hostPlatform.system}.nix-fast-build
+
+          # Prevent accidentally running `sudo nixos-rebuild ...`, which evaluates the flake
+          # as root (missing user Nix config/cache, causing nixConfig trust prompts and Git
+          # dubious-ownership errors). True root logins (rescue USB, VM tests) have SUDO_USER
+          # unset and pass through normally.
+          (lib.hiPrio (
+            pkgs.writeShellScriptBin "nixos-rebuild" ''
+              if [ "$(id -u)" -eq 0 ] && [ -n "''${SUDO_USER:-}''${DOAS_USER:-}''${PKEXEC_UID:-}" ] && [ -z "''${ALLOW_SUDO_NIXOS_REBUILD:-}" ]; then
+                printf '%s\n' \
+                  "Error: Do not run 'sudo nixos-rebuild'!" \
+                  "Running nixos-rebuild under sudo evaluates the flake as root (skipping your user's" \
+                  "Nix config/cache and triggering nixConfig trust prompts or git ownership errors)." \
+                  "" \
+                  "Use instead:" \
+                  "  nh os switch .        (or 'nos' / 'nrs')" \
+                  "Or, if you need nixos-rebuild directly:" \
+                  "  nixos-rebuild --sudo ..." \
+                  "" \
+                  "(Emergency override: sudo ALLOW_SUDO_NIXOS_REBUILD=1 nixos-rebuild ...)" >&2
+                exit 1
+              fi
+              exec ${config.system.build.nixos-rebuild}/bin/nixos-rebuild "$@"
+            ''
+          ))
+
+          # Quick NixOS switch wrapper around `nh os switch` without Git clean/pushed checks
+          # (unlike `nrs` in dotfiles). Targets the current nixfiles worktree if inside one,
+          # otherwise defaults to ~/git/github.com/vorburger/nixfiles.
+          (pkgs.writeShellScriptBin "nos" ''
+            set -euo pipefail
+            DEFAULT_NIXFILES_DIR="$HOME/git/github.com/vorburger/nixfiles"
+            FLAKE_DIR="$DEFAULT_NIXFILES_DIR"
+
+            if GIT_ROOT=$(${pkgs.git}/bin/git rev-parse --show-toplevel 2>/dev/null) \
+              && [ -f "$GIT_ROOT/flake.nix" ] \
+              && [ -d "$GIT_ROOT/modules/hosts" ]; then
+              FLAKE_DIR="$GIT_ROOT"
+            elif [ ! -d "$FLAKE_DIR" ]; then
+              echo "Error: nixfiles directory not found at $FLAKE_DIR" >&2
+              exit 1
+            fi
+
+            exec ${pkgs.nh}/bin/nh os switch --diff always --ask "$FLAKE_DIR" "$@"
+          '')
         ];
       };
   };

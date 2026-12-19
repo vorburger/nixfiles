@@ -84,7 +84,7 @@ In addition, `modules/tools/secrets.nix` declares `options.flake.secretRules` in
 
 ## 3. Onboarding a New Host (e.g. `titan`)
 
-When setting up a brand-new host machine (`titan`), system activation during `nixos-rebuild switch` will initially fail to decrypt secrets if `titan`'s host SSH key has not yet been added to `secrets/identities.nix` and re-encrypted into the `.age` files.
+When setting up a brand-new host machine (`titan`), system activation during `nh os switch` will initially fail to decrypt secrets if `titan`'s host SSH key has not yet been added to `secrets/identities.nix` and re-encrypted into the `.age` files.
 
 ### Recommended Method: Onboard from an Existing Active Workstation (e.g. `ixo`)
 
@@ -108,7 +108,7 @@ If you have an existing active machine (`ixo`) where your YubiKey is plugged in:
 3. **Switch on `titan` (via SSH)**:
 
    ```bash
-   git pull && nixos-rebuild switch
+   git pull && nh os switch .
    ```
 
 ---
@@ -152,7 +152,7 @@ If no other active workstation is up and running, you can onboard directly on `t
 
    ```bash
    git commit -am "secrets: Add titan host key"
-   nixos-rebuild switch
+   nh os switch .
    ```
 
 ---

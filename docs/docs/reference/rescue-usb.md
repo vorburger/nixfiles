@@ -87,12 +87,12 @@ This prints the total closure size in human-readable IEC units (e.g. `14GiB`).
 For a GNOME workstation configuration, expect **10–20 GiB** in the Nix
 store alone.
 
-| USB capacity | Verdict                                                               |
-| ------------ | --------------------------------------------------------------------- |
-| 8 GB         | ❌ Almost certainly too small for GNOME                               |
-| 16 GB        | ⚠️ Tight — may work but little room for future `nixos-rebuild switch` |
-| 32 GB        | ✅ Comfortable                                                        |
-| 64 GB+       | ✅ Plenty, including headroom for `nix-collect-garbage` cycles        |
+| USB capacity | Verdict                                                        |
+| ------------ | -------------------------------------------------------------- |
+| 8 GB         | ❌ Almost certainly too small for GNOME                        |
+| 16 GB        | ⚠️ Tight — may work but little room for future `nh os switch`  |
+| 32 GB        | ✅ Comfortable                                                 |
+| 64 GB+       | ✅ Plenty, including headroom for `nix-collect-garbage` cycles |
 
 > [!TIP]
 > The closure size is the Nix store footprint only. Add ~1–2 GB for the ESP,
@@ -149,7 +149,7 @@ Once booted from the USB, use it exactly like a normal NixOS installation:
 cd ~/git/github.com/vorburger/nixfiles
 
 # Rebuild and switch (updates the USB itself, persistently)
-sudo nixos-rebuild switch --flake .#titan-rescue
+nh os switch . -H titan-rescue
 ```
 
 Changes — new packages, configuration tweaks, user files — all persist across
@@ -160,7 +160,7 @@ reboots because the USB is a real, writable installation.
 The rescue configuration intentionally imports the **same personality modules**
 as the production host. When you update `titan.nix` (new services, new dotfiles,
 etc.), those changes automatically apply to `titan-rescue` on the next
-`nixos-rebuild switch`.
+`nh os switch`.
 
 The only things that differ are:
 

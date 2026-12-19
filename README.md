@@ -28,13 +28,17 @@ To run local virtual machines for testing your host configurations, please refer
 
 Change `*.nix` files for any host on any host, and then just:
 
-    nixos-rebuild switch --flake .#$HOSTNEW --target-host $HOSTNEW --sudo --ask-sudo-password
+    nh os switch . -H $HOSTNEW --target-host $HOSTNEW
+
+(Or, if interactive remote `sudo` password prompting is required: `nixos-rebuild switch --flake .#$HOSTNEW --target-host $HOSTNEW --sudo --ask-sudo-password`.)
 
 #### Local
 
 Change `*.nix` files locally, and then just:
 
-    sudo nixos-rebuild switch --flake .
+    nh os switch .
+
+Or use the `nos` helper for quick local iteration without Git clean/pushed checks (or `nrs` from dotfiles to require a clean, pushed tree first).
 
 ## Docs
 
