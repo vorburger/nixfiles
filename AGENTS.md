@@ -19,6 +19,7 @@
 - **Flake Inputs & Follows**:
   - Always declare new flake inputs in the appropriate `modules/**/*.nix` file using `flake-file.inputs.<name> = { url = "..."; ... };` instead of editing `flake.nix` directly. Running `nix run .#write-flake` will auto-generate `flake.nix`.
   - Always override sub-dependencies (like `nixpkgs`, `home-manager`, `systems`) in flake inputs with `inputs.<dep>.follows = "<dep>";` to prevent duplicate lockfile dependencies and keep builds lean.
+  - Check **transitive/nested** inputs as well as direct inputs (e.g., `sbomnix.inputs.vulnix.inputs.treefmt-nix.follows = "treefmt-nix";`) so `flake.lock` never accumulates `*_2` nodes or duplicate copies of the same repo. `checks.flake-lock-no-duplicates` enforces this in `nix flake check` and `nix-fast-build`.
 
 - **Adding Services**:
   - Always define new services in `modules/services/<name>.nix` using `mkService` (from `../../lib/mk-service.nix`), exporting `flake.nixosModules.<name> = mkService { name = "<name>"; ... };`.

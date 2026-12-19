@@ -37,6 +37,11 @@
         flake-parts.follows = "flake-parts";
         git-hooks-nix.follows = "git-hooks";
         nixpkgs.follows = "nixpkgs";
+        sbomnix.inputs = {
+          flake-compat.follows = "git-hooks/flake-compat";
+          git-hooks-nix.follows = "git-hooks";
+          vulnix.inputs.treefmt-nix.follows = "treefmt-nix";
+        };
       };
     };
     git-hooks = {
