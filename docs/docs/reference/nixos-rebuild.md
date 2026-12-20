@@ -16,7 +16,7 @@ Prefer [`nh`](https://github.com/nix-community/nh) so flake evaluation runs as y
 
     nh os switch .
 
-For fast local iteration on uncommitted or unpushed changes (including inside a Git worktree), use `nos` (defined in `modules/services/nix-extra.nix`). Use `nrs` (from dotfiles) when you want to enforce a clean, pushed `nixfiles` branch before switching.
+You can also use the `nos` helper (defined in `modules/services/nix-extra.nix`), which wraps `nh os switch --diff always --ask` and targets the current `nixfiles` Git worktree if inside one (otherwise `~/git/github.com/vorburger/nixfiles`).
 
 `modules/services/nix-extra.nix` intentionally wraps `nixos-rebuild` to fail fast if invoked under `sudo` (which evaluates the flake as `root` instead of your user). If you need to invoke `nixos-rebuild` directly, pass `--sudo` instead of prefixing `sudo`:
 
@@ -67,7 +67,7 @@ This can be worked around by adding `--use-remote-sudo --ask-sudo-password` (and
 
 ### Live activation / user unit failure on switch (`Activation (test) failed`)
 
-When `nrs` (`nh os switch`) fails during user/systemd unit activation (e.g. `warning: the following user units failed: gnome-session@gnome.target`), the build itself succeeded but live unit restarting failed.
+When `nos` (`nh os switch`) fails during user/systemd unit activation (e.g. `warning: the following user units failed: gnome-session@gnome.target`), the build itself succeeded but live unit restarting failed.
 
 To make the new configuration active on next boot without failing on live unit restarts, use `boot` instead of `switch`:
 

@@ -38,7 +38,7 @@ Change `*.nix` files locally, and then just:
 
     nh os switch .
 
-Or use the `nos` helper for quick local iteration without Git clean/pushed checks (or `nrs` from dotfiles to require a clean, pushed tree first).
+Or use the `nos` helper (targets the current `nixfiles` Git worktree if inside one, otherwise `~/git/github.com/vorburger/nixfiles`).
 
 ## Docs
 

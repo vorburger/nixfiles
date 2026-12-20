@@ -80,7 +80,7 @@ in
                   "Nix config/cache and triggering nixConfig trust prompts or git ownership errors)." \
                   "" \
                   "Use instead:" \
-                  "  nh os switch .        (or 'nos' / 'nrs')" \
+                  "  nh os switch .        (or 'nos')" \
                   "Or, if you need nixos-rebuild directly:" \
                   "  nixos-rebuild --sudo ..." \
                   "" \
@@ -91,9 +91,8 @@ in
             ''
           ))
 
-          # Quick NixOS switch wrapper around `nh os switch` without Git clean/pushed checks
-          # (unlike `nrs` in dotfiles). Targets the current nixfiles worktree if inside one,
-          # otherwise defaults to ~/git/github.com/vorburger/nixfiles.
+          # Quick NixOS switch wrapper around `nh os switch`. Targets the current nixfiles
+          # worktree if inside one, otherwise defaults to ~/git/github.com/vorburger/nixfiles.
           (pkgs.writeShellScriptBin "nos" ''
             set -euo pipefail
             DEFAULT_NIXFILES_DIR="$HOME/git/github.com/vorburger/nixfiles"

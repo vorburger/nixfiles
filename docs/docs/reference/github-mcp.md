@@ -88,3 +88,8 @@ When alerted by `notify-send`, `systemctl --user --failed`, a GitHub expiration 
    systemctl --user start github-mcp-pat-expiry-check.service
    journalctl --user -u github-mcp-pat-expiry-check.service -n 20 --no-pager
    ```
+
+## Further Reading
+
+- [Giving My AI Agent Its Own GitHub Identity (Without Giving Up My YubiKey)](https://blog3.vorburger.ch/security/github-ai-agent-identity/)
+- [Hardening GitHub MCP on NixOS with ragenix and systemd](https://blog3.vorburger.ch/security/github-mcp-nixos-hardening/)
