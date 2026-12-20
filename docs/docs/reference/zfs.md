@@ -391,7 +391,7 @@ TODO How to backup to Google Drive? https://github.com/someone1/zfsbackup-go,
 
 ## Monitoring
 
-TODO https://github.com/pdf/zfs_exporter
+ZFS pool health and capacity metrics are collected via [`zfs_exporter`](https://github.com/pdf/zfs_exporter) (`services.prometheus.exporters.zfs`, automatically enabled when `services.zfs-extra.enable = true`), alongside ZFS ARC metrics from `node_exporter`, with Prometheus alerts and a Grafana **ZFS & Storage** dashboard; see [monitoring.md](monitoring.md).
 
 ## Deduplication
 

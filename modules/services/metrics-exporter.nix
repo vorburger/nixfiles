@@ -5,7 +5,7 @@ in
 {
   flake.nixosModules.metrics-exporter = mkService {
     name = "metrics-exporter";
-    description = "Prometheus node, SMART, process, ZFS, and WireGuard metrics exporters";
+    description = "Prometheus node, SMART, process, systemd, cAdvisor, ZFS, and WireGuard metrics exporters";
     extraOptions =
       { config, lib, ... }:
       {
@@ -28,6 +28,21 @@ in
           type = lib.types.bool;
           default = true;
           description = "Enable prometheus-process-exporter for per-process CPU, memory, and disk I/O metrics.";
+        };
+        enableSystemd = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = "Enable prometheus-systemd-exporter for per-service IP accounting, restart counts, and timer metrics.";
+        };
+        enableCadvisor = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = "Enable cAdvisor (trimmed to /system.slice/*.service) for cgroup v2 per-service CPU, memory, disk I/O, OOM, and PSI metrics.";
+        };
+        cadvisorPort = lib.mkOption {
+          type = lib.types.port;
+          default = 9280;
+          description = "Localhost port for cAdvisor (avoiding 8080 used by services.hello).";
         };
         enableZfs = lib.mkOption {
           type = lib.types.bool;
@@ -74,11 +89,22 @@ in
             enable = true;
             listenAddress = "127.0.0.1";
             port = 9256;
+            extraFlags = [ "-threads=false" ];
             settings.process_names = [
               {
                 name = "{{.Comm}}";
                 cmdline = [ ".+" ];
               }
+            ];
+          };
+          systemd = lib.mkIf selfCfg.enableSystemd {
+            enable = true;
+            listenAddress = "127.0.0.1";
+            port = 9558;
+            extraFlags = [
+              "--systemd.collector.enable-ip-accounting"
+              "--systemd.collector.enable-restart-count"
+              "--systemd.collector.unit-include=.+\\.(service|timer)"
             ];
           };
           zfs = lib.mkIf selfCfg.enableZfs {
@@ -92,6 +118,19 @@ in
             port = 9586;
             latestHandshakeDelay = true;
           };
+        };
+
+        services.cadvisor = lib.mkIf selfCfg.enableCadvisor {
+          enable = true;
+          listenAddress = "127.0.0.1";
+          port = selfCfg.cadvisorPort;
+          extraOptions = [
+            "--enable_metrics=cpu,memory,diskIO,oom_event,pressure"
+            "--housekeeping_interval=15s"
+            "--max_housekeeping_interval=30s"
+            "--store_container_labels=false"
+            "--raw_cgroup_prefix_whitelist=/system.slice"
+          ];
         };
 
         users.groups.prometheus-textfile = { };

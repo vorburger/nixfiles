@@ -1725,7 +1725,7 @@ in
         x = 0;
         y = 4;
         w = 24;
-        h = 8;
+        h = 5;
         noValue = "No failed systemd units";
         targets = [
           (mkTarget {
@@ -1755,9 +1755,9 @@ in
         id = 6;
         title = "Failed Units Over Time";
         x = 0;
-        y = 12;
+        y = 9;
         w = 12;
-        h = 8;
+        h = 7;
         unit = "short";
         min = 0;
         targets = [
@@ -1777,9 +1777,9 @@ in
         id = 7;
         title = "Systemd Units by State";
         x = 12;
-        y = 12;
+        y = 9;
         w = 12;
-        h = 8;
+        h = 7;
         unit = "short";
         min = 0;
         targets = [
@@ -1789,39 +1789,243 @@ in
           })
         ];
       })
-      (mkTable {
-        id = 8;
-        title = "Activating & Deactivating Units";
+      (mkRow {
+        id = 10;
+        title = "Per-Service Resources (cgroup v2 & systemd)";
+        y = 16;
+      })
+      (mkTimeseries {
+        id = 11;
+        title = "Top 12 Services — CPU Usage";
         x = 0;
-        y = 20;
-        w = 24;
+        y = 17;
+        w = 12;
         h = 8;
-        noValue = "No units currently transitioning";
+        unit = "percent";
+        min = 0;
         targets = [
           (mkTarget {
-            expr = ''node_systemd_unit_state{instance=~"$instance",state=~"activating|deactivating"} == 1'';
+            expr = ''topk(12, sum by (unit) (rate(container_cpu_usage_seconds_total{unit!=""}[$__rate_interval])) * 100)'';
+            legendFormat = "{{unit}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 12;
+        title = "Top 12 Services — Memory (Working Set)";
+        description = "cgroup v2 working set memory per systemd service (includes cadvisor.service itself). Reflects active RAM and file cache closest to OOM pressure.";
+        x = 12;
+        y = 17;
+        w = 12;
+        h = 8;
+        unit = "bytes";
+        min = 0;
+        targets = [
+          (mkTarget {
+            expr = ''topk(12, sum by (unit) (container_memory_working_set_bytes{unit!=""}))'';
+            legendFormat = "{{unit}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 13;
+        title = "Top 12 Services — Disk Write (cgroup v2)";
+        description = "Block-layer writes from cgroup v2 io.stat (no PID-1 reaping spikes). Accurate on ext4/NVMe; async OpenZFS writes flush via kernel txg_sync threads and report 0 here (use Processes & Disk I/O for ZFS writes).";
+        x = 0;
+        y = 25;
+        w = 12;
+        h = 8;
+        unit = "Bps";
+        min = 0;
+        targets = [
+          (mkTarget {
+            expr = ''topk(12, sum by (unit) (rate(container_fs_writes_bytes_total{unit!=""}[$__rate_interval])))'';
+            legendFormat = "{{unit}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 14;
+        title = "Top 12 Services — Disk Read (cgroup v2)";
+        description = "Block-layer reads from cgroup v2 io.stat (no PID-1 reaping spikes). Tracks both ext4/NVMe and synchronous OpenZFS reads accurately.";
+        x = 12;
+        y = 25;
+        w = 12;
+        h = 8;
+        unit = "Bps";
+        min = 0;
+        targets = [
+          (mkTarget {
+            expr = ''topk(12, sum by (unit) (rate(container_fs_reads_bytes_total{unit!=""}[$__rate_interval])))'';
+            legendFormat = "{{unit}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 15;
+        title = "Top 12 Services — Network RX";
+        x = 0;
+        y = 33;
+        w = 12;
+        h = 8;
+        unit = "Bps";
+        min = 0;
+        targets = [
+          (mkTarget {
+            expr = ''topk(12, rate(systemd_service_ip_ingress_bytes{name=~".+\\.service"}[$__rate_interval]))'';
+            legendFormat = "{{name}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 16;
+        title = "Top 12 Services — Network TX";
+        x = 12;
+        y = 33;
+        w = 12;
+        h = 8;
+        unit = "Bps";
+        min = 0;
+        targets = [
+          (mkTarget {
+            expr = ''topk(12, rate(systemd_service_ip_egress_bytes{name=~".+\\.service"}[$__rate_interval]))'';
+            legendFormat = "{{name}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 17;
+        title = "Top 12 Services — I/O Pressure (PSI Wait)";
+        description = "Percentage of time at least one task in the service waited on disk I/O (cgroup v2 io.pressure 'some'). Highlights I/O stalls even on ZFS.";
+        x = 0;
+        y = 41;
+        w = 12;
+        h = 8;
+        unit = "percent";
+        min = 0;
+        targets = [
+          (mkTarget {
+            expr = ''topk(12, sum by (unit) (rate(container_pressure_io_waiting_seconds_total{unit!=""}[$__rate_interval])) * 100)'';
+            legendFormat = "{{unit}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 18;
+        title = "Service Restarts (24h)";
+        description = "Services with systemd Restart= triggers over a rolling 24h window (from systemd_exporter). Empty when no services are crash-looping or auto-restarting.";
+        x = 12;
+        y = 41;
+        w = 12;
+        h = 8;
+        unit = "short";
+        min = 0;
+        drawStyle = "bars";
+        fillOpacity = 70;
+        targets = [
+          (mkTarget {
+            expr = ''topk(12, increase(systemd_service_restart_total{name=~".+\\.service"}[24h]) > 0)'';
+            legendFormat = "{{name}}";
+          })
+        ];
+      })
+      (mkTable {
+        id = 19;
+        title = "Per-Service Resource Snapshot";
+        x = 0;
+        y = 49;
+        w = 24;
+        h = 10;
+        sortBy = [
+          {
+            displayName = "Memory";
+            desc = true;
+          }
+        ];
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''sum by (unit) (rate(container_cpu_usage_seconds_total{unit!=""}[1m])) * 100'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''sum by (unit) (container_memory_working_set_bytes{unit!=""})'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = ''sum by (unit) (container_memory_swap{unit!=""})'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "D";
+            expr = ''sum by (unit) (rate(container_fs_writes_bytes_total{unit!=""}[1m]))'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "E";
+            expr = ''sum by (unit) (rate(container_fs_reads_bytes_total{unit!=""}[1m]))'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "F";
+            expr = ''sum by (unit) (label_replace(rate(systemd_service_ip_ingress_bytes{name=~".+\\.service"}[1m]), "unit", "$1", "name", "(.*)"))'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "G";
+            expr = ''sum by (unit) (label_replace(rate(systemd_service_ip_egress_bytes{name=~".+\\.service"}[1m]), "unit", "$1", "name", "(.*)"))'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "H";
+            expr = ''sum by (unit) (label_replace(systemd_service_restart_total{name=~".+\\.service"}, "unit", "$1", "name", "(.*)"))'';
             instant = true;
             format = "table";
           })
         ];
         transformations = [
           {
+            id = "merge";
+            options = { };
+          }
+          {
             id = "organize";
             options = {
               excludeByName = {
                 Time = true;
-                __name__ = true;
-                Value = true;
-                job = true;
               };
               renameByName = {
-                name = "Unit";
-                state = "State";
-                type = "Type";
-                instance = "Host";
+                unit = "Service";
+                "Value #A" = "CPU %";
+                "Value #B" = "Memory";
+                "Value #C" = "Swap";
+                "Value #D" = "Disk Write/s";
+                "Value #E" = "Disk Read/s";
+                "Value #F" = "Net RX/s";
+                "Value #G" = "Net TX/s";
+                "Value #H" = "Restarts";
               };
             };
           }
+        ];
+        overrides = [
+          (fieldOverride "CPU %" [ (prop "unit" "percent") ])
+          (fieldOverride "Memory" [ (prop "unit" "bytes") ])
+          (fieldOverride "Swap" [ (prop "unit" "bytes") ])
+          (fieldOverride "Disk Write/s" [ (prop "unit" "Bps") ])
+          (fieldOverride "Disk Read/s" [ (prop "unit" "Bps") ])
+          (fieldOverride "Net RX/s" [ (prop "unit" "Bps") ])
+          (fieldOverride "Net TX/s" [ (prop "unit" "Bps") ])
+          (fieldOverride "Restarts" [ (prop "unit" "short") ])
         ];
       })
     ];

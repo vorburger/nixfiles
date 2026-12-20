@@ -212,6 +212,35 @@ in
                 }
               ];
             }
+            ++ lib.optional exporters.systemd.enable {
+              job_name = "systemd";
+              static_configs = [
+                {
+                  targets = [ "127.0.0.1:${toString exporters.systemd.port}" ];
+                }
+              ];
+            }
+            ++ lib.optional config.services.cadvisor.enable {
+              job_name = "cadvisor";
+              static_configs = [
+                {
+                  targets = [ "127.0.0.1:${toString config.services.cadvisor.port}" ];
+                }
+              ];
+              metric_relabel_configs = [
+                {
+                  source_labels = [ "id" ];
+                  regex = "/system\\.slice/([^/]+\\.service)";
+                  action = "keep";
+                }
+                {
+                  source_labels = [ "id" ];
+                  regex = "/system\\.slice/([^/]+\\.service)";
+                  target_label = "unit";
+                  replacement = "$1";
+                }
+              ];
+            }
             ++ lib.optional exporters.zfs.enable {
               job_name = "zfs";
               static_configs = [
@@ -743,9 +772,21 @@ in
                   exit 1
                 fi
                 if ! echo "$systemd_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 5) | .title == "Failed Systemd Units"
+                  (.dashboard.panels[] | select(.id == 5) |
+                    .title == "Failed Systemd Units" and .gridPos.h == 5)
+                  and (.dashboard.panels | any(.[]; .id == 8) | not)
+                  and (.dashboard.panels[] | select(.id == 10) | .type == "row")
+                  and (.dashboard.panels[] | select(.id == 11) | .targets[0].expr | contains("container_cpu_usage_seconds_total"))
+                  and (.dashboard.panels[] | select(.id == 12) | .targets[0].expr | contains("container_memory_working_set_bytes"))
+                  and (.dashboard.panels[] | select(.id == 13) | .targets[0].expr | contains("container_fs_writes_bytes_total"))
+                  and (.dashboard.panels[] | select(.id == 14) | .targets[0].expr | contains("container_fs_reads_bytes_total"))
+                  and (.dashboard.panels[] | select(.id == 15) | .targets[0].expr | contains("systemd_service_ip_ingress_bytes"))
+                  and (.dashboard.panels[] | select(.id == 16) | .targets[0].expr | contains("systemd_service_ip_egress_bytes"))
+                  and (.dashboard.panels[] | select(.id == 17) | .targets[0].expr | contains("container_pressure_io_waiting_seconds_total"))
+                  and (.dashboard.panels[] | select(.id == 18) | .targets[0].expr | contains("systemd_service_restart_total"))
+                  and (.dashboard.panels[] | select(.id == 19) | .type == "table")
                 ' >/dev/null; then
-                  echo "Missing expected Failed Systemd Units panel id=5 on systemd dashboard" >&2
+                  echo "Systemd dashboard failed checks for Failed Systemd Units, removed panel 8, or Per-Service Resources panels 10-19" >&2
                   echo "$systemd_json" >&2
                   exit 1
                 fi
