@@ -30,3 +30,6 @@ flakes/java/.vscode/settings.json
 
 # Generated outputs (e.g. CVE reports)
 output/
+
+# Lychee
+.lycheecache

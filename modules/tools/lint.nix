@@ -4,12 +4,23 @@
     {
       self',
       pkgs,
+      system,
       ...
     }:
+    let
+      lycheeFlake = import ../../flakes/lychee/flake.nix;
+      lycheeOutputs = lycheeFlake.outputs {
+        self = lycheeFlake;
+        inherit (self.inputs) nixpkgs;
+      };
+    in
     {
-      packages.lychee-offline = pkgs.writeShellScriptBin "lychee-offline" ''
-        exec ${pkgs.lychee}/bin/lychee --offline --include-fragments "$@"
-      '';
+      packages = {
+        inherit (lycheeOutputs.packages.${system})
+          lychee-offline
+          lychee-site
+          ;
+      };
 
       checks = {
         markdownlint =

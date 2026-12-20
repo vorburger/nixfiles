@@ -42,6 +42,20 @@
         };
       bunShell = bunOutputs.devShells.${system}.default;
 
+      # Evaluate Lychee sub-flake
+      lycheeFlake = import ../../flakes/lychee/flake.nix;
+      lycheeOutputs =
+        (lycheeFlake.outputs {
+          self = lycheeFlake;
+          inherit (self.inputs) nixpkgs;
+        })
+        // {
+          inputs = {
+            inherit (self.inputs) nixpkgs;
+          };
+        };
+      lycheeShell = lycheeOutputs.devShells.${system}.default;
+
       # Evaluate Java Example flake
       exampleJavaFlake = import ../../examples/java/flake.nix;
       exampleJavaOutputs = exampleJavaFlake.outputs {
@@ -63,6 +77,7 @@
       rootLockFile = ../../flake.lock;
       javaLockFile = ../../flakes/java/flake.lock;
       bunLockFile = ../../flakes/bun/flake.lock;
+      lycheeLockFile = ../../flakes/lychee/flake.lock;
 
       rootNixpkgsRev =
         if builtins.pathExists rootLockFile then
@@ -83,7 +98,10 @@
         else
           true;
 
-      locksAreSynced = checkLockSyncFor "java" javaLockFile && checkLockSyncFor "bun" bunLockFile;
+      locksAreSynced =
+        checkLockSyncFor "java" javaLockFile
+        && checkLockSyncFor "bun" bunLockFile
+        && checkLockSyncFor "lychee" lycheeLockFile;
     in
     {
       checks = {
@@ -106,6 +124,25 @@
             ''
               bun --version
               node --version
+              touch $out
+            '';
+
+        flake-lychee =
+          pkgs.runCommand "check-flake-lychee"
+            {
+              buildInputs = (lycheeShell.buildInputs or [ ]) ++ (lycheeShell.nativeBuildInputs or [ ]);
+            }
+            ''
+              lychee --version
+              mkdir -p good/images bad
+              : > good/images/ok.png
+              printf '<img src="/images/ok.png">\n' > good/index.html
+              lychee-site good --offline
+              printf '<img src="/images/missing.png">\n' > bad/index.html
+              if lychee-site bad --offline; then
+                echo "Expected lychee-site to fail on missing image" >&2
+                exit 1
+              fi
               touch $out
             '';
 

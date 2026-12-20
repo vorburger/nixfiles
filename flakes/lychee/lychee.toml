@@ -1,0 +1,8 @@
+# Shared default configuration for lychee-site and lychee-offline.
+# Consumer repositories may optionally provide a local ./lychee.toml to
+# override or extend settings (e.g., repo-specific `exclude` patterns).
+max_cache_age = "1d"
+cache_exclude_status = ["400.."]
+exclude_all_private = true
+include_fragments = "anchor-only"
+index_files = ["index.html"]

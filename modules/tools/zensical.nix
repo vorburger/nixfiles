@@ -11,12 +11,12 @@ _: {
         src = ../../docs;
         nativeBuildInputs = [
           pkgs.zensical
-          self'.packages.lychee-offline
+          self'.packages.lychee-site
           pkgs.cacert
         ];
         buildPhase = ''
           zensical build -f mkdocs.yaml --strict
-          lychee-offline --index-files index.html --no-progress --root-dir "$PWD/site" site
+          lychee-site site --offline
         '';
         installPhase = ''
           mkdir -p $out
