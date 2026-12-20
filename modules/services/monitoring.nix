@@ -114,15 +114,19 @@ in
             port = cfg.prometheusPort;
             listenAddress = "127.0.0.1";
             retentionTime = cfg.prometheusRetentionTime;
+            enableReload = true;
+            checkConfig = false;
             extraFlags = [
               "--storage.tsdb.retention.size=${cfg.prometheusRetentionSize}"
+              "--rules.alert.for-grace-period=1m"
             ]
             ++ lib.optional cfg.prometheusEnableAdminApi "--web.enable-admin-api";
             globalConfig = {
               scrape_interval = "15s";
               evaluation_interval = "15s";
             };
-            ruleFiles = [ alerts.rulesFile ];
+            # Stable /etc path so Prometheus GroupKey(file, name) stays unchanged across rule edits.
+            ruleFiles = [ "/etc/prometheus/rules/alerts.yaml" ];
             alertmanagers = [
               {
                 static_configs = [
@@ -274,6 +278,11 @@ in
               }) network.hosts;
             };
           };
+
+          environment.etc."prometheus/rules/alerts.yaml".source = alerts.rulesFile;
+
+          # prometheus.yaml references only the static /etc path, so trigger SIGHUP reload on rule edits.
+          systemd.services.prometheus-config-reload.restartTriggers = [ alerts.rulesFile ];
 
           systemd.services.alertmanager-ntfy.restartTriggers = lib.optionals useNtfy [
             ../../secrets/encrypted/alertmanager-ntfy.age
@@ -464,6 +473,27 @@ in
       checks.prometheus-alerts =
         let
           alerts = mkAlerts { inherit pkgs; };
+          titanAlerts = mkAlerts { pkgs = self.nixosConfigurations.titan.pkgs; };
+          titanPrometheus = self.nixosConfigurations.titan.config.services.prometheus;
+          titanPrometheusYaml =
+            self.nixosConfigurations.titan.config.environment.etc."prometheus/prometheus.yaml".source;
+          titanPrometheusRulesEtc =
+            self.nixosConfigurations.titan.config.environment.etc."prometheus/rules/alerts.yaml".source;
+          titanReloadTriggers =
+            self.nixosConfigurations.titan.config.systemd.services.prometheus-config-reload.restartTriggers;
+          titanPrometheusConfigCheck = pkgs.writeText "prometheus-config-check.json" (
+            builtins.toJSON {
+              inherit (titanPrometheus)
+                enableReload
+                checkConfig
+                extraFlags
+                ruleFiles
+                ;
+              etcRulesSource = toString titanPrometheusRulesEtc;
+              expectedRulesSource = toString titanAlerts.rulesFile;
+              reloadTriggers = map toString titanReloadTriggers;
+            }
+          );
           titanAlertmanagerNtfySettings = pkgs.writeText "alertmanager-ntfy-settings-test.json" (
             builtins.toJSON self.nixosConfigurations.titan.config.services.prometheus.alertmanager-ntfy.settings
           );
@@ -500,13 +530,61 @@ in
               pkgs.jq
               pkgs.prometheus.cli
               pkgs.prometheus-alertmanager
+              (pkgs.python3.withPackages (ps: [ ps.pyyaml ]))
             ];
           }
           ''
             set -euo pipefail
+            promtool check config --syntax-only ${titanPrometheusYaml}
             promtool check rules ${alerts.rulesFile}
             promtool test rules ${alerts.testFile}
             amtool check-config ${testAlertmanagerCfg}
+            jq -e '
+              .expectedRulesSource as $expected |
+              .enableReload == true
+              and .checkConfig == false
+              and (.extraFlags | index("--rules.alert.for-grace-period=1m")) != null
+              and .ruleFiles == ["/etc/prometheus/rules/alerts.yaml"]
+              and .etcRulesSource == $expected
+              and (.reloadTriggers | index($expected)) != null
+            ' ${titanPrometheusConfigCheck} >/dev/null
+            python3 - <<'EOF'
+            import re
+            import sys
+            import yaml
+
+            UNIT_SECONDS = {
+                "ms": 0.001,
+                "s": 1,
+                "m": 60,
+                "h": 3600,
+                "d": 86400,
+                "w": 604800,
+                "y": 31536000,
+            }
+
+            def parse_duration_seconds(raw: str) -> float:
+                parts = re.findall(r"(\d+)(ms|s|m|h|d|w|y)", raw)
+                if not parts or "".join(f"{n}{u}" for n, u in parts) != raw:
+                    raise ValueError(f"Unsupported Prometheus duration: {raw!r}")
+                return sum(int(n) * UNIT_SECONDS[u] for n, u in parts)
+
+            with open("${alerts.rulesFile}", "r", encoding="utf-8") as fh:
+                doc = yaml.safe_load(fh)
+
+            bad = []
+            for group in doc.get("groups", []):
+                for rule in group.get("rules", []):
+                    if "alert" not in rule or "for" not in rule:
+                        continue
+                    secs = parse_duration_seconds(str(rule["for"]))
+                    if 0 < secs < 60:
+                        bad.append((group.get("name"), rule["alert"], rule["for"]))
+
+            if bad:
+                print(f"Alert rules with for < 1m (below --rules.alert.for-grace-period=1m): {bad}", file=sys.stderr)
+                sys.exit(1)
+            EOF
             jq -e '
               (.ntfy.notification | has("headers") | not)
               and (.ntfy.notification.templates.title | type == "string" and length > 0)
@@ -514,7 +592,7 @@ in
               and (.ntfy.notification.templates.headers["X-Click"] == "{{ with index .Annotations \"__dashboardUid__\" }}https://grafana.home.vorburger.ch/d/{{ . }}{{ else }}https://grafana.home.vorburger.ch/d/alerts{{ end }}")
               and (.ntfy.notification.templates.headers["X-Sequence-ID"] == "{{ .Fingerprint }}-{{ .StartsAt.Unix }}")
             ' ${titanAlertmanagerNtfySettings} >/dev/null
-            echo "OK: promtool check/test rules, amtool check-config, and alertmanager-ntfy settings passed" > $out
+            echo "OK: promtool check/test rules, prometheus config assertions, amtool check-config, and alertmanager-ntfy settings passed" > $out
           '';
 
       checks.grafana-provisioning =
