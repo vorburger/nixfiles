@@ -7,11 +7,11 @@ This repository provides modular services for system telemetry, monitoring, and 
 - **Grafana**: <https://grafana.home.vorburger.ch> (protected by Passkey SSO via Tinyauth + Pocket ID; see [Auth](#auth)).
   Opening `/` navigates directly to the curated **Home** dashboard (`/d/home`).
 - **Curated Dashboards** (in the `Infrastructure` folder, generated declaratively from `modules/services/_monitoring-dashboards.nix`):
-  - **Home** (`/d/home`): Active problems & health strip (firing alerts linking to `/d/alerts`, ZFS pool health, max disk used, max temp, fixable & critical CVEs), CPU, Memory, Network, Disk Throughput & IOPS (HDD vs SSD), and clean Disk Space Used (`/`, `/boot`, and `bardioc`).
-  - **Alerts** (`/d/alerts`, default range `now-21d`): KPI summary strip (firing, critical firing, warning firing, pending alerts, active silences, and notifications sent in the last 24h), tall (`h = 12`) full-width **Active Alerts** (`alertlist`) panel with expanded instance labels, rule annotations, and per-alert drill-down links, stacked **Firing & Pending Alerts Over Time**, **Alertmanager Notifications Over Time** (webhook sent/failed counts), **Alerts Fired in Time Range** history table (status, last started, last seen firing, and firing duration), and **Alert State Timeline** (`state-timeline`) at the end showing pending/firing/resolved episodes per alert with cleaned-up labels. `ntfy` links live exclusively inside panels on this dashboard (**Notifications Sent (24h)** and **Active Alerts**), falling back to `/alerting/list` when `ntfy` is disabled.
+  - **Home** (`/d/home`): Active problems & health strip (firing alerts linking to `/d/alerts`, ZFS pool health, max disk used, max temp, fixable & critical CVEs), CPU, Memory (with dashed unfilled `Total` line), Network (`TX (-) / RX (+)`), Disk Throughput & IOPS (HDD vs SSD, `Write (-) / Read (+)`), clean Disk Space Used (`/`, `/boot`, and `bardioc`), and **Uptime & Availability** (current uptime, last boot, reboot count, powered-on percentage, sawtooth uptime timeseries, and powered-on state timeline).
+  - **Alerts** (`/d/alerts`): KPI summary strip (firing, critical firing, warning firing, pending alerts, active silences, and notifications sent in the last 24h), tall (`h = 12`) full-width **Active Alerts** (`alertlist`) panel with expanded instance labels, rule annotations, and per-alert drill-down links, stacked **Firing & Pending Alerts Over Time**, **Alertmanager Notifications Over Time** (webhook sent/failed counts), **Alerts Fired in Time Range** history table (status, last started, last seen firing, and firing duration), and **Alert State Timeline** (`state-timeline`) at the end showing pending/firing/resolved episodes per alert with cleaned-up labels. `ntfy` links live exclusively inside panels on this dashboard (**Notifications Sent (24h)** and **Active Alerts**), falling back to `/alerting/list` when `ntfy` is disabled.
   - **Systemd** (`/d/systemd`): System state (`RUNNING`/`DEGRADED`), failed/active/transitioning unit counts, failed systemd units table (combining a `2m` `max_over_time` anti-flapping window with persistent `systemd_unit_failed` tracking across `nh os switch`), unit state counts over time, and activating/deactivating units table.
   - **Processes & Disk I/O** (`/d/processes`): Top processes by disk write/read throughput, CPU, RSS memory, and open FDs.
-  - **Temperatures & AMD GPU** (`/d/hardware`): All CPU, AMD GPU, NVMe, and SATA disk temperatures, all available `hwmon` fan speeds (GPU, laptop, NUC, motherboard), plus `nvtop`-style GPU busy %, VRAM usage, PPT power, clocks, and voltage.
+  - **Temperatures & AMD GPU** (`/d/hardware`): Simplified CPU temperatures (`Package` and `Core Avg`), AMD GPU, NVMe, and SATA disk temperatures, all available `hwmon` fan speeds (GPU, laptop, NUC, motherboard; AMD GPUs report `0 RPM` at idle due to Zero-RPM mode), plus `nvtop`-style GPU busy %, VRAM usage, PPT power, clocks, and voltage.
   - **ZFS & Storage** (`/d/zfs`): `bardioc` pool health, capacity, ARC size & hit ratio, and SMART disk health summary.
   - **WireGuard** (`/d/wireguard`): Per-peer handshake age, cumulative bytes, and RX/TX bandwidth labeled with friendly `peer_name` values from `lib/network.nix`.
   - **CVE Security Report** (`/d/cve`): Daily scan age, scanner errors, active CVEs by severity & actionability over time, and per-target breakdown (`titan`, `ixo`, `vinea`, etc.).
@@ -136,6 +136,18 @@ Note that `ntfy user hash` and `ntfy token generate` are **pure stateless helper
    ```
 
 ## Background
+
+### Dashboard Design Conventions
+
+All curated dashboards in `modules/services/_monitoring-dashboards.nix` follow these conventions:
+
+- **Constant capacity & ceiling reference lines:** Always render static totals/caps (such as Memory `Total`, ZFS `ARC Max`, GPU VRAM `Total`, and Prometheus `Retention cap`) as unfilled (`fillOpacity = 0`), thicker (`lineWidth = 3`), dashed, non-stacked reference lines via `capacityLineOverride` so they never wash out or obscure live usage series underneath.
+- **Bidirectional mirrored I/O series:** Keep PromQL expressions positive (`rate(...)`), invert the mirrored direction using Grafana's `custom.transform = "negative-Y"` (`negativeYOverride`) so hover tooltips keep clean positive magnitudes, and always set an explicit Y-axis label (`axisLabel`, e.g., `TX (-) / RX (+)` or `Write (-) / Read (+)`).
+- **Consistent top bar:** Include the `Host` (`instanceVar`) template variable on every curated dashboard so navigation never shifts the header layout. Query `query_result(max by (instance, nodename) (node_uname_info))` with Grafana's key/value capture regex (`/instance="(?<value>[^"]+)",nodename="(?<text>[^"]+)"/`) so friendly hostnames (e.g., `titan`) appear in the dropdown while passing the underlying `instance` label (`127.0.0.1:9100`) without splitting Prometheus TSDB history. Keep `keepTime = true` and `includeVars = true` on all `dashboardLinks`, and use a unified default time range (`now-6h`).
+- **Summary-first sensor charts & `hwmon` quirks:**
+  - Summarize multi-core CPU temperatures as `Package` (die hotspot) and `Core Avg` rather than plotting every individual core line (the `HighCpuTemp` alert rule still evaluates all sensors, and Reference dashboard #1860 exposes per-core values when needed).
+  - Do **not** join `node_hwmon_freq_freq_mhz` with `node_hwmon_sensor_label`: `node_exporter` already replaces `sensor` with `sclk`/`mclk` on frequency metrics while `node_hwmon_sensor_label` retains `freq1`/`freq2`.
+  - Modern AMD GPUs use Zero-RPM fan stop and report `0 RPM` at idle until ~55–60°C under sustained load.
 
 ### Auth
 

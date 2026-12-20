@@ -16,11 +16,12 @@ let
     label = "Host";
     type = "query";
     datasource = ds;
-    definition = "label_values(node_uname_info, instance)";
+    definition = "query_result(max by (instance, nodename) (node_uname_info))";
     query = {
-      query = "label_values(node_uname_info, instance)";
+      query = "query_result(max by (instance, nodename) (node_uname_info))";
       refId = "StandardVariableQuery";
     };
+    regex = ''/instance="(?<value>[^"]+)",nodename="(?<text>[^"]+)"/'';
     refresh = 1;
     includeAll = false;
     multi = false;
@@ -34,54 +35,72 @@ let
       type = "link";
       url = "/d/home";
       icon = "dashboard";
+      keepTime = true;
+      includeVars = true;
     }
     {
       title = "Alerts";
       type = "link";
       url = "/d/alerts";
       icon = "bolt";
+      keepTime = true;
+      includeVars = true;
     }
     {
       title = "Systemd";
       type = "link";
       url = "/d/systemd";
       icon = "bolt";
+      keepTime = true;
+      includeVars = true;
     }
     {
       title = "Processes & I/O";
       type = "link";
       url = "/d/processes";
       icon = "bolt";
+      keepTime = true;
+      includeVars = true;
     }
     {
       title = "Temps & GPU";
       type = "link";
       url = "/d/hardware";
       icon = "info";
+      keepTime = true;
+      includeVars = true;
     }
     {
       title = "ZFS & Storage";
       type = "link";
       url = "/d/zfs";
       icon = "database";
+      keepTime = true;
+      includeVars = true;
     }
     {
       title = "WireGuard";
       type = "link";
       url = "/d/wireguard";
       icon = "cloud";
+      keepTime = true;
+      includeVars = true;
     }
     {
       title = "CVE Report";
       type = "link";
       url = "/d/cve";
       icon = "doc";
+      keepTime = true;
+      includeVars = true;
     }
     {
       title = "Prometheus";
       type = "link";
       url = "/d/prometheus";
       icon = "database";
+      keepTime = true;
+      includeVars = true;
     }
   ];
 
@@ -270,6 +289,8 @@ let
       decimals ? null,
       fillOpacity ? 15,
       legendDisplayMode ? "list",
+      axisLabel ? null,
+      description ? null,
       overrides ? [ ],
     }:
     {
@@ -301,7 +322,8 @@ let
               mode = stacking;
               group = "A";
             };
-          };
+          }
+          // lib.optionalAttrs (axisLabel != null) { inherit axisLabel; };
         }
         // (if min != null then { inherit min; } else { })
         // (if max != null then { inherit max; } else { })
@@ -319,7 +341,8 @@ let
           sort = "desc";
         };
       };
-    };
+    }
+    // lib.optionalAttrs (description != null) { inherit description; };
 
   mkTable =
     {
@@ -689,6 +712,24 @@ let
     }
   ];
 
+  nodeOnlineMappings = [
+    {
+      type = "value";
+      options = {
+        "1" = {
+          text = "Powered On";
+          color = "green";
+          index = 0;
+        };
+        "0" = {
+          text = "Off / Suspended";
+          color = "orange";
+          index = 1;
+        };
+      };
+    }
+  ];
+
   fieldOverride = name: props: {
     matcher = {
       id = "byName";
@@ -697,7 +738,39 @@ let
     properties = props;
   };
 
+  refIdOverride = refId: props: {
+    matcher = {
+      id = "byFrameRefID";
+      options = refId;
+    };
+    properties = props;
+  };
+
   prop = id: value: { inherit id value; };
+
+  capacityLineOverride =
+    refId:
+    refIdOverride refId [
+      (prop "custom.fillOpacity" 0)
+      (prop "custom.lineWidth" 3)
+      (prop "custom.lineStyle" {
+        fill = "dash";
+        dash = [
+          10
+          6
+        ];
+      })
+      (prop "custom.stacking" {
+        mode = "none";
+        group = "A";
+      })
+    ];
+
+  negativeYOverride =
+    refId:
+    refIdOverride refId [
+      (prop "custom.transform" "negative-Y")
+    ];
 in
 {
   "home.json" = mkDashboard {
@@ -911,6 +984,7 @@ in
         unit = "bytes";
         min = 0;
         fillOpacity = 25;
+        overrides = [ (capacityLineOverride "A") ];
         targets = [
           (mkTarget {
             refId = "A";
@@ -948,6 +1022,8 @@ in
         h = 8;
         unit = "bps";
         fillOpacity = 15;
+        axisLabel = "TX (-) / RX (+)";
+        overrides = [ (negativeYOverride "B") ];
         targets = [
           (mkTarget {
             refId = "A";
@@ -956,7 +1032,7 @@ in
           })
           (mkTarget {
             refId = "B";
-            expr = ''-rate(node_network_transmit_bytes_total{instance=~"$instance",device!="lo"}[$__rate_interval]) * 8'';
+            expr = ''rate(node_network_transmit_bytes_total{instance=~"$instance",device!="lo"}[$__rate_interval]) * 8'';
             legendFormat = "{{device}} TX";
           })
         ];
@@ -974,6 +1050,8 @@ in
         w = 8;
         h = 8;
         unit = "Bps";
+        axisLabel = "Write (-) / Read (+)";
+        overrides = [ (negativeYOverride "B") ];
         targets = [
           (mkTarget {
             refId = "A";
@@ -982,7 +1060,7 @@ in
           })
           (mkTarget {
             refId = "B";
-            expr = ''-rate(node_disk_written_bytes_total{instance=~"$instance",device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval]) * on(instance,device) group_left(model,rotational) node_disk_info{instance=~"$instance"}'';
+            expr = ''rate(node_disk_written_bytes_total{instance=~"$instance",device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval]) * on(instance,device) group_left(model,rotational) node_disk_info{instance=~"$instance"}'';
             legendFormat = "{{device}} ({{model}}) W";
           })
         ];
@@ -995,6 +1073,8 @@ in
         w = 8;
         h = 8;
         unit = "iops";
+        axisLabel = "Write (-) / Read (+)";
+        overrides = [ (negativeYOverride "B") ];
         targets = [
           (mkTarget {
             refId = "A";
@@ -1003,7 +1083,7 @@ in
           })
           (mkTarget {
             refId = "B";
-            expr = ''-rate(node_disk_writes_completed_total{instance=~"$instance",device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval])'';
+            expr = ''rate(node_disk_writes_completed_total{instance=~"$instance",device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval])'';
             legendFormat = "{{device}} W";
           })
         ];
@@ -1030,18 +1110,141 @@ in
           })
         ];
       })
+      (mkRow {
+        id = 18;
+        title = "Uptime & Availability";
+        y = 23;
+      })
+      (mkStat {
+        id = 19;
+        title = "Current Uptime";
+        expr = ''time() - node_boot_time_seconds{instance=~"$instance"}'';
+        x = 0;
+        y = 24;
+        w = 6;
+        h = 4;
+        unit = "dtdurations";
+        thresholds = [
+          {
+            color = "orange";
+            value = null;
+          }
+          {
+            color = "green";
+            value = 3600;
+          }
+        ];
+      })
+      (mkStat {
+        id = 20;
+        title = "Last Boot";
+        expr = ''node_boot_time_seconds{instance=~"$instance"} * 1000'';
+        x = 6;
+        y = 24;
+        w = 6;
+        h = 4;
+        unit = "dateTimeAsLocal";
+      })
+      (mkStat {
+        id = 21;
+        title = "Reboots (Range)";
+        expr = ''changes(node_boot_time_seconds{instance=~"$instance"}[$__range])'';
+        x = 12;
+        y = 24;
+        w = 6;
+        h = 4;
+        unit = "short";
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "blue";
+            value = 1;
+          }
+          {
+            color = "orange";
+            value = 3;
+          }
+        ];
+      })
+      (mkStat {
+        id = 22;
+        title = "Powered On (Range)";
+        expr = ''clamp_max(sum_over_time(up{job="node",instance=~"$instance"}[$__range]) * 15 / $__range_s * 100, 100)'';
+        x = 18;
+        y = 24;
+        w = 6;
+        h = 4;
+        unit = "percent";
+        thresholds = [
+          {
+            color = "red";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 95;
+          }
+          {
+            color = "green";
+            value = 99;
+          }
+        ];
+      })
+      (mkTimeseries {
+        id = 23;
+        title = "Uptime Over Time";
+        x = 0;
+        y = 28;
+        w = 12;
+        h = 8;
+        unit = "dtdurations";
+        min = 0;
+        spanNulls = false;
+        targets = [
+          (mkTarget {
+            expr = ''time() - node_boot_time_seconds{instance=~"$instance"}'';
+            legendFormat = "Uptime";
+          })
+        ];
+      })
+      (mkStateTimeline {
+        id = 24;
+        title = "Powered-On Timeline";
+        x = 12;
+        y = 28;
+        w = 12;
+        h = 8;
+        mappings = nodeOnlineMappings;
+        thresholds = [
+          {
+            color = "orange";
+            value = null;
+          }
+          {
+            color = "green";
+            value = 1;
+          }
+        ];
+        targets = [
+          (mkTarget {
+            expr = ''up{job="node",instance=~"$instance"}'';
+            legendFormat = "Node";
+          })
+        ];
+      })
     ];
   };
 
   "alerts.json" = mkDashboard {
     uid = "alerts";
     title = "Alerts";
-    templating = [ ];
     tags = [
       "infrastructure"
       "alerts"
     ];
-    timeFrom = "now-21d";
     panels = [
       (mkStat {
         id = 1;
@@ -1627,7 +1830,6 @@ in
   "processes.json" = mkDashboard {
     uid = "processes";
     title = "Processes & Disk I/O";
-    templating = [ ];
     panels = [
       (mkTimeseries {
         id = 1;
@@ -1789,8 +1991,14 @@ in
         unit = "celsius";
         targets = [
           (mkTarget {
-            expr = ''node_hwmon_temp_celsius{instance=~"$instance",chip=~".*coretemp.*"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance"}'';
-            legendFormat = "{{label}}";
+            refId = "A";
+            expr = ''node_hwmon_temp_celsius{instance=~"$instance",chip=~".*coretemp.*"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance",label=~"Package.*"}'';
+            legendFormat = "Package";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''avg(node_hwmon_temp_celsius{instance=~"$instance",chip=~".*coretemp.*"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance",label=~"Core.*"})'';
+            legendFormat = "Core Avg";
           })
         ];
       })
@@ -1863,6 +2071,7 @@ in
         unit = "bytes";
         min = 0;
         fillOpacity = 25;
+        overrides = [ (capacityLineOverride "B") ];
         targets = [
           (mkTarget {
             refId = "A";
@@ -1895,6 +2104,7 @@ in
       (mkTimeseries {
         id = 9;
         title = "All Fan Speeds";
+        description = "Modern AMD GPUs use Zero-RPM fan stop and report 0 RPM at idle until ~55–60°C under sustained load.";
         x = 6;
         y = 18;
         w = 6;
@@ -1919,8 +2129,8 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''node_hwmon_freq_freq_mhz{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance",chip_name="amdgpu"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance"}'';
-            legendFormat = "{{label}}";
+            expr = ''node_hwmon_freq_freq_mhz{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance",chip_name="amdgpu"}'';
+            legendFormat = "{{sensor}}";
           })
         ];
       })
@@ -1946,7 +2156,6 @@ in
   "zfs.json" = mkDashboard {
     uid = "zfs";
     title = "ZFS & Storage";
-    templating = [ ];
     panels = [
       (mkStat {
         id = 1;
@@ -2044,6 +2253,7 @@ in
         h = 8;
         unit = "bytes";
         min = 0;
+        overrides = [ (capacityLineOverride "B") ];
         targets = [
           (mkTarget {
             refId = "A";
@@ -2163,7 +2373,6 @@ in
   "wireguard.json" = mkDashboard {
     uid = "wireguard";
     title = "WireGuard";
-    templating = [ ];
     panels = [
       (mkTable {
         id = 1;
@@ -2259,7 +2468,6 @@ in
   "cve.json" = mkDashboard {
     uid = "cve";
     title = "CVE Security Report";
-    templating = [ ];
     panels = [
       (mkStat {
         id = 1;
@@ -2479,7 +2687,6 @@ in
   "prometheus.json" = mkDashboard {
     uid = "prometheus";
     title = "Prometheus";
-    templating = [ ];
     tags = [
       "infrastructure"
       "prometheus"
@@ -2570,6 +2777,7 @@ in
         h = 8;
         unit = "bytes";
         min = 0;
+        overrides = [ (capacityLineOverride "D") ];
         targets = [
           (mkTarget {
             refId = "A";

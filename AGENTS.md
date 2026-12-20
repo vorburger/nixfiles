@@ -39,6 +39,11 @@
   - Run flake checks (`nix develop --command nix-fast-build --fail-fast --flake .#checks.x86_64-linux`) within the worktree root.
   - Subagents running parallel code changes should use isolated workspaces (`Workspace: 'share'` or separate `.worktrees/`).
 
+- **Grafana Dashboards**:
+  - Render constant ceiling/capacity series (`Total`, `ARC Max`, `VRAM Total`, `Retention cap`) as unfilled (`fillOpacity = 0`), thicker (`lineWidth = 3`), dashed, non-stacked reference lines via `capacityLineOverride` so they do not obscure series underneath.
+  - For mirrored bidirectional I/O panels, keep PromQL positive, use `negativeYOverride` (`custom.transform = "negative-Y"`), and always set an explicit `axisLabel` (`TX (-) / RX (+)`, `Write (-) / Read (+)`).
+  - Keep the top bar consistent across all curated dashboards: include the `Host` (`instanceVar`) variable (using `query_result` regex `(?<text>...)`/`(?<value>...)` for friendly hostnames) and set `keepTime = true` and `includeVars = true` on all `dashboardLinks`. See `docs/docs/reference/monitoring.md` for full dashboard conventions.
+
 - **GitHub MCP & Machine Account**:
   - Always use the `github` MCP server (backed by the dedicated GitHub Machine Account via `modules/tools/antigravity.nix`) for GitHub operations. Never ask the user to run `gh auth login`; the `gh` CLI is intentionally removed.
   - Always obtain explicit user confirmation before posting any issue, comment, review, or pull request on GitHub.

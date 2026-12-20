@@ -570,6 +570,20 @@ in
                     echo "$dash_json" >&2
                     exit 1
                   fi
+                  local cur_json
+                  cur_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/$uid")"
+                  if ! echo "$cur_json" | jq -e '
+                    (.dashboard.templating.list | length == 1
+                      and .[0].name == "instance"
+                      and .[0].label == "Host"
+                      and (.[0].regex | contains("(?<value>") and contains("(?<text>")))
+                    and (.dashboard.links | length == 9
+                      and all(.[]; .keepTime == true and .includeVars == true))
+                  ' >/dev/null; then
+                    echo "Dashboard $uid is missing expected Host variable or consistent keepTime/includeVars links" >&2
+                    echo "$cur_json" >&2
+                    exit 1
+                  fi
                 done
 
                 local home_json
@@ -606,11 +620,50 @@ in
                   echo "$home_json" >&2
                   exit 1
                 fi
+                if ! echo "$home_json" | jq -e '
+                  .dashboard.panels[] | select(.id == 12) | .fieldConfig.overrides |
+                  any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "A"
+                    and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
+                    and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
+                    and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash"))
+                ' >/dev/null; then
+                  echo "Home Memory Usage panel id=12 is missing dashed unfilled capacityLineOverride on refId A" >&2
+                  echo "$home_json" >&2
+                  exit 1
+                fi
+                for pid in 13 15 16; do
+                  if ! echo "$home_json" | jq -e --argjson pid "$pid" '
+                    .dashboard.panels[] | select(.id == $pid) |
+                    ((.fieldConfig.defaults.custom.axisLabel // "") | length > 0)
+                    and (.fieldConfig.overrides | any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
+                      and any(.properties[]; .id == "custom.transform" and .value == "negative-Y")))
+                    and (.targets[] | select(.refId == "B") | (.expr | startswith("-") | not))
+                  ' >/dev/null; then
+                    echo "Home bidirectional panel id=$pid is missing axisLabel, negative-Y override, or positive PromQL" >&2
+                    echo "$home_json" >&2
+                    exit 1
+                  fi
+                done
+                for pid in 18 19 20 21 22 23 24; do
+                  if ! echo "$home_json" | jq -e --argjson pid "$pid" 'any(.dashboard.panels[]; .id == $pid)' >/dev/null; then
+                    echo "Missing expected Uptime & Availability panel id=$pid on home dashboard" >&2
+                    echo "$home_json" >&2
+                    exit 1
+                  fi
+                done
+                if ! echo "$home_json" | jq -e '
+                  (.dashboard.panels[] | select(.id == 23) | .type == "timeseries" and .fieldConfig.defaults.custom.spanNulls == false)
+                  and (.dashboard.panels[] | select(.id == 24) | .type == "state-timeline" and .fieldConfig.defaults.custom.spanNulls == false)
+                ' >/dev/null; then
+                  echo "Home uptime panels id=23/24 do not match expected types or spanNulls=false" >&2
+                  echo "$home_json" >&2
+                  exit 1
+                fi
 
                 local alerts_json
                 alerts_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/alerts")"
                 if ! echo "$alerts_json" | jq -e '
-                  (.dashboard.time.from == "now-21d")
+                  (.dashboard.time.from == "now-6h")
                   and (.dashboard.links | any(.[]; (.url // "") | contains("ntfy.home.vorburger.ch")) | not)
                 ' >/dev/null; then
                   echo "Unexpected time.from or top-bar links on alerts dashboard" >&2
@@ -694,6 +747,54 @@ in
                 ' >/dev/null; then
                   echo "Missing expected Failed Systemd Units panel id=5 on systemd dashboard" >&2
                   echo "$systemd_json" >&2
+                  exit 1
+                fi
+
+                local hardware_json
+                hardware_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/hardware")"
+                if ! echo "$hardware_json" | jq -e '
+                  (.dashboard.panels[] | select(.id == 2) | (.targets | length == 2
+                    and (.[0].legendFormat == "Package")
+                    and (.[1].legendFormat == "Core Avg")))
+                  and (.dashboard.panels[] | select(.id == 7) | .fieldConfig.overrides |
+                    any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
+                      and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
+                      and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
+                      and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash")))
+                  and (.dashboard.panels[] | select(.id == 9) | (.description // "") | length > 0)
+                  and (.dashboard.panels[] | select(.id == 10) | .targets[0].expr |
+                    (contains("node_hwmon_freq_freq_mhz") and (contains("node_hwmon_sensor_label") | not)))
+                ' >/dev/null; then
+                  echo "Hardware dashboard failed checks for CPU Temps, VRAM capacity line, Fan description, or GPU Clocks query" >&2
+                  echo "$hardware_json" >&2
+                  exit 1
+                fi
+
+                local zfs_json
+                zfs_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/zfs")"
+                if ! echo "$zfs_json" | jq -e '
+                  .dashboard.panels[] | select(.id == 6) | .fieldConfig.overrides |
+                  any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
+                    and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
+                    and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
+                    and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash"))
+                ' >/dev/null; then
+                  echo "ZFS ARC Size panel id=6 is missing dashed unfilled capacityLineOverride on refId B" >&2
+                  echo "$zfs_json" >&2
+                  exit 1
+                fi
+
+                local prom_json
+                prom_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/prometheus")"
+                if ! echo "$prom_json" | jq -e '
+                  .dashboard.panels[] | select(.id == 11) | .fieldConfig.overrides |
+                  any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "D"
+                    and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
+                    and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
+                    and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash"))
+                ' >/dev/null; then
+                  echo "Prometheus TSDB panel id=11 is missing dashed unfilled capacityLineOverride on refId D" >&2
+                  echo "$prom_json" >&2
                   exit 1
                 fi
               fi
