@@ -14,9 +14,33 @@ lib.recursiveUpdate secret {
   flake.nixosModules.monitoring = mkService {
     name = "monitoring";
     description = "Prometheus server and Grafana monitoring stack";
+    extraOptions = {
+      hostName = lib.mkOption {
+        type = lib.types.str;
+        default = "grafana.home.vorburger.ch";
+        description = "Public hostname used when exposing Grafana behind Caddy.";
+      };
+      grafanaPort = lib.mkOption {
+        type = lib.types.port;
+        default = 3001;
+        description = "Localhost port for Grafana (avoiding 3000 used by enola2ui dev server).";
+      };
+      prometheusPort = lib.mkOption {
+        type = lib.types.port;
+        default = 9092;
+        description = "Localhost port for Prometheus (avoiding 9090 used by Firestore Emulator UI and 9091 used by Transmission).";
+      };
+    };
     content =
-      { pkgs, ... }:
+      {
+        cfg,
+        config,
+        pkgs,
+        ...
+      }:
       let
+        useCaddy = config.services.caddy-extra.enable;
+        useProxyAuth = useCaddy && config.services.tinyauth-extra.enable;
         fixDashboard =
           src:
           pkgs.runCommand "fixed-dashboard.json" { } ''
@@ -26,7 +50,7 @@ lib.recursiveUpdate secret {
       lib.recursiveUpdate secret.flake.nixosModules.monitoring {
         services.prometheus = {
           enable = true;
-          port = 9090;
+          port = cfg.prometheusPort;
           listenAddress = "127.0.0.1";
           scrapeConfigs = [
             {
@@ -53,10 +77,38 @@ lib.recursiveUpdate secret {
           settings = {
             server = {
               http_addr = "127.0.0.1";
-              http_port = 3000;
+              http_port = cfg.grafanaPort;
+            }
+            // lib.optionalAttrs useCaddy {
+              domain = cfg.hostName;
+              root_url = "https://${cfg.hostName}";
             };
             security = {
               secret_key = "$__file{/run/secrets/grafana}";
+            }
+            // lib.optionalAttrs useProxyAuth {
+              disable_initial_admin_creation = true;
+            };
+          }
+          // lib.optionalAttrs useProxyAuth {
+            users = {
+              auto_assign_org_role = "Admin";
+            };
+            auth = {
+              disable_login_form = true;
+              signout_redirect_url = "${config.services.tinyauth-extra.appUrl}/logout";
+            };
+            "auth.basic" = {
+              enabled = false;
+            };
+            "auth.proxy" = {
+              enabled = true;
+              header_name = "Remote-User";
+              header_property = "username";
+              auto_sign_up = true;
+              headers = "Email:Remote-Email Name:Remote-Name";
+              whitelist = "127.0.0.1, ::1";
+              enable_login_token = false;
             };
           };
           provision = {
@@ -65,7 +117,7 @@ lib.recursiveUpdate secret {
               {
                 name = "Prometheus";
                 type = "prometheus";
-                url = "http://127.0.0.1:9090";
+                url = "http://127.0.0.1:${toString cfg.prometheusPort}";
                 isDefault = true;
               }
             ];

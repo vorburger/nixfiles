@@ -146,9 +146,23 @@ lib.recursiveUpdate secret {
                 reverse_proxy ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port}
               '';
             })
+            (lib.mkIf config.services.monitoring.enable {
+              ${config.services.monitoring.hostName}.extraConfig =
+                if config.services.tinyauth-extra.enable then
+                  ''
+                    route {
+                      import homelab_auth
+                      reverse_proxy 127.0.0.1:${toString config.services.monitoring.grafanaPort}
+                    }
+                  ''
+                else
+                  ''
+                    reverse_proxy 127.0.0.1:${toString config.services.monitoring.grafanaPort}
+                  '';
+            })
           ];
           # Auth: Passkey SSO via Pocket ID (id.home.vorburger.ch) + Tinyauth (auth.home.vorburger.ch) + (homelab_auth);
-          # wired on hello.home.vorburger.ch and vaish.home.vorburger.ch.
+          # wired on hello.home.vorburger.ch, vaish.home.vorburger.ch, and grafana.home.vorburger.ch.
           # TODO Services overview welcome sort of page; static, or auto-generated?
           # TODO http://localhost/ should show ^^^ it
           # TODO http://home.vorburger.ch/ should show ^^^ it

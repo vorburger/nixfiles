@@ -40,6 +40,7 @@ mkHost {
         services.caddy-extra.enable = true;
         services.pocket-id-extra.enable = true;
         services.tinyauth-extra.enable = true;
+        services.monitoring.enable = true;
         services.enola = {
           enable = true;
           builder.enable = !vmTest;

@@ -124,7 +124,7 @@ Because a `/32` host route has the highest specificity in CIDR routing:
 Rather than blanket-trusting all WireGuard traffic, Titan enforces **role-based packet filtering** on `wg0` across both local access (`INPUT`) and transit forwarding (`FORWARD`):
 
 1. **Local Server Access (`INPUT` Chain on Titan)**:
-   - **Trusted Admin Workstations (`ixo`)**: Matches `trusted = true` in `lib/homelab-network.nix`. Permitted full access to all ports on Titan: SSH (`22`), Caddy (`80`/`443`), metrics (`9100`/`9633`), Prometheus (`9090`), etc.
+   - **Trusted Admin Workstations (`ixo`)**: Matches `trusted = true` in `lib/homelab-network.nix`. Permitted full access to all ports on Titan: SSH (`22`), Caddy (`80`/`443`), metrics (`9100`/`9633`), Prometheus (`9092`), etc.
    - **Restricted Media Clients (`tablet`, mobile phones)**: Matches `trusted = false` in `lib/homelab-network.nix`. Permitted **only** HTTP (`80`) and HTTPS (`443`) on Titan to reach Caddy (Vorbflix, Seerr, Enola UI) plus ICMP ping. All other ports on Titan are dropped.
 
 2. **Inter-Host Forwarding & Transit Isolation (`FORWARD` Chain on Titan)**:

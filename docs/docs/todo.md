@@ -82,21 +82,7 @@
 
 ## Monitoring
 
-1. Ask others about their monitoring setup; but probably just use `prometheus` and `grafana` for now, and maybe `node-exporter` and/or `telegraf` for collecting metrics on the hosts?
-
-1. https://nixos.org/manual/nixos/stable/#module-services-prometheus-exporters
-
-1. `services.prometheus.exporters.smartctl.devices` for SMART monitoring
-
-1. [`services.prometheus.exporters.wireguard.*`](https://search.nixos.org/options?channel=26.05&query=services.prometheus.exporters.wireguard&type=options) `pkgs.prometheus-wireguard-exporter` for https://github.com/MindFlavor/prometheus_wireguard_exporter
-
-1. Monitor temperature of CPU and disks, and fan speed, on all hosts; alert if above certain threshold; log to Grafana
-
-1. Monitor and alert on `/tmp` (and root `/`) free space, since mid-uptime `/tmp` cleanup is disabled (see [tmp.md](reference/tmp.md))
-
-1. https://github.com/pdf/zfs_exporter
-
-1. Set up notifications / alerting for daily CVE scan results from `services.cve-report` on `titan` (see [reference/cve-report.md](reference/cve-report.md)): keep open whether to wire this via `services.cve-report.postHook` (e.g. tasks, email/ntfy, or private GitHub Code Scanning SARIF upload) or via Prometheus/Grafana monitoring, alerting, and notifications; optionally also pass `--baseline-findings` across runs to highlight only new/resolved CVEs since the previous day.
+See [Monitoring ToDo](reference/monitoring.md#todo).
 
 ## Workstations & Laptops
 
