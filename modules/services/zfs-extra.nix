@@ -23,14 +23,28 @@ in
               systemd.services = {
                 # Problem: Sanoid running can deadlock a suspend! ;(
                 #   see https://docs.google.com/document/d/1IkcS15GkgPGHAYQDH7Q3ay5_rBrGw2BOqETMkl2tM-w/edit?tab=t.0
-                # Solution: Wrap Sanoid invocation with systemd-inhibit
+                # Solution: Wrap Sanoid invocation with systemd-inhibit, and grant the
+                # unprivileged DynamicUser `sanoid` Polkit permission to acquire the
+                # blocking sleep lock (`org.freedesktop.login1.inhibit-block-sleep`).
                 sanoid = {
                   serviceConfig = {
-                    # Clear upstream ExecStart definition (required by systemd when overriding)
-                    ExecStart = lib.mkForce [
-                      ""
-                      "${pkgs.systemd}/bin/systemd-inhibit --what=sleep --why=\"Sanoid ZFS snapshot in progress\" --mode=block ${pkgs.sanoid}/bin/sanoid --cron"
-                    ];
+                    ExecStart = lib.mkForce (
+                      lib.escapeShellArgs (
+                        [
+                          "${pkgs.systemd}/bin/systemd-inhibit"
+                          "--what=sleep"
+                          "--who=sanoid"
+                          "--why"
+                          "Sanoid ZFS snapshot in progress"
+                          "--mode=block"
+                          "${config.services.sanoid.package}/bin/sanoid"
+                          "--cron"
+                          "--configdir"
+                          "/etc/sanoid"
+                        ]
+                        ++ config.services.sanoid.extraArgs
+                      )
+                    );
                   };
                 };
                 zfs-import-cache.serviceConfig.TimeoutStartSec = "90s";
@@ -39,6 +53,15 @@ in
               // lib.genAttrs (map (pool: "zfs-import-${pool}") config.boot.zfs.extraPools) (_name: {
                 serviceConfig.TimeoutStartSec = "90s";
               });
+              security.polkit.enable = true;
+              security.polkit.extraConfig = ''
+                polkit.addRule(function(action, subject) {
+                  if (action.id == "org.freedesktop.login1.inhibit-block-sleep" &&
+                      subject.user == "sanoid") {
+                    return polkit.Result.YES;
+                  }
+                });
+              '';
               services.zfs = {
                 autoScrub = {
                   enable = true;
