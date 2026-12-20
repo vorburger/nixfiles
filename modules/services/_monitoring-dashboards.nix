@@ -1,0 +1,1684 @@
+# Curated declarative Grafana dashboards for homelab monitoring.
+# Prefixed with `_` so import-tree does not auto-import it as a flake-parts module.
+{ pkgs }:
+let
+  ds = {
+    type = "prometheus";
+    uid = "prometheus";
+  };
+
+  instanceVar = {
+    name = "instance";
+    label = "Host";
+    type = "query";
+    datasource = ds;
+    definition = "label_values(node_uname_info, instance)";
+    query = {
+      query = "label_values(node_uname_info, instance)";
+      refId = "StandardVariableQuery";
+    };
+    refresh = 1;
+    includeAll = false;
+    multi = false;
+    sort = 1;
+    current = { };
+  };
+
+  dashboardLinks = [
+    {
+      title = "Home";
+      type = "link";
+      url = "/d/homelab-home";
+      icon = "dashboard";
+    }
+    {
+      title = "Processes & I/O";
+      type = "link";
+      url = "/d/homelab-processes";
+      icon = "bolt";
+    }
+    {
+      title = "Temps & GPU";
+      type = "link";
+      url = "/d/homelab-hardware";
+      icon = "info";
+    }
+    {
+      title = "ZFS & Storage";
+      type = "link";
+      url = "/d/homelab-zfs";
+      icon = "database";
+    }
+    {
+      title = "WireGuard";
+      type = "link";
+      url = "/d/homelab-wireguard";
+      icon = "cloud";
+    }
+    {
+      title = "CVE Report";
+      type = "link";
+      url = "/d/homelab-cve";
+      icon = "doc";
+    }
+  ];
+
+  mkDashboard =
+    {
+      uid,
+      title,
+      panels,
+      templating ? [ instanceVar ],
+      tags ? [ "homelab" ],
+    }:
+    pkgs.writeText "${uid}.json" (
+      builtins.toJSON {
+        inherit
+          uid
+          title
+          tags
+          panels
+          ;
+        schemaVersion = 39;
+        version = 1;
+        editable = false;
+        refresh = "30s";
+        timezone = "browser";
+        time = {
+          from = "now-6h";
+          to = "now";
+        };
+        graphTooltip = 1;
+        links = dashboardLinks;
+        templating.list = templating;
+      }
+    );
+
+  mkRow =
+    {
+      id,
+      title,
+      y,
+    }:
+    {
+      inherit id title;
+      type = "row";
+      collapsed = false;
+      gridPos = {
+        x = 0;
+        inherit y;
+        w = 24;
+        h = 1;
+      };
+      panels = [ ];
+    };
+
+  mkTarget =
+    {
+      expr,
+      refId ? "A",
+      legendFormat ? "__auto",
+      instant ? false,
+      format ? "time_series",
+    }:
+    {
+      datasource = ds;
+      inherit
+        expr
+        refId
+        legendFormat
+        instant
+        format
+        ;
+      range = !instant;
+    };
+
+  mkStat =
+    {
+      id,
+      title,
+      expr,
+      x,
+      y,
+      w ? 4,
+      h ? 4,
+      unit ? "none",
+      thresholds ? [
+        {
+          color = "green";
+          value = null;
+        }
+      ],
+      mappings ? [ ],
+      links ? [ ],
+      noValue ? "-",
+    }:
+    {
+      inherit
+        id
+        title
+        links
+        ;
+      type = "stat";
+      datasource = ds;
+      gridPos = {
+        inherit
+          x
+          y
+          w
+          h
+          ;
+      };
+      targets = [
+        (mkTarget {
+          inherit expr;
+          instant = true;
+        })
+      ];
+      fieldConfig = {
+        defaults = {
+          inherit
+            unit
+            mappings
+            noValue
+            ;
+          color.mode = "thresholds";
+          thresholds = {
+            mode = "absolute";
+            steps = thresholds;
+          };
+        };
+        overrides = [ ];
+      };
+      options = {
+        reduceOptions = {
+          calcs = [ "lastNotNull" ];
+          fields = "";
+          values = false;
+        };
+        orientation = "auto";
+        textMode = "auto";
+        colorMode = "background";
+        graphMode = "none";
+        justifyMode = "center";
+      };
+    };
+
+  mkTimeseries =
+    {
+      id,
+      title,
+      targets,
+      x,
+      y,
+      w ? 8,
+      h ? 8,
+      unit ? "short",
+      min ? null,
+      max ? null,
+      stacking ? "none",
+      fillOpacity ? 15,
+      legendDisplayMode ? "list",
+    }:
+    {
+      inherit id title targets;
+      type = "timeseries";
+      datasource = ds;
+      gridPos = {
+        inherit
+          x
+          y
+          w
+          h
+          ;
+      };
+      fieldConfig = {
+        defaults = {
+          inherit unit;
+          color.mode = "palette-classic";
+          custom = {
+            drawStyle = "line";
+            lineInterpolation = "linear";
+            lineWidth = 2;
+            inherit fillOpacity;
+            showPoints = "never";
+            spanNulls = true;
+            stacking = {
+              mode = stacking;
+              group = "A";
+            };
+          };
+        }
+        // (if min != null then { inherit min; } else { })
+        // (if max != null then { inherit max; } else { });
+        overrides = [ ];
+      };
+      options = {
+        legend = {
+          showLegend = true;
+          displayMode = legendDisplayMode;
+          placement = "bottom";
+        };
+        tooltip = {
+          mode = "multi";
+          sort = "desc";
+        };
+      };
+    };
+
+  mkTable =
+    {
+      id,
+      title,
+      targets,
+      x,
+      y,
+      w ? 12,
+      h ? 6,
+      noValue ? "No data",
+      transformations ? [ ],
+      overrides ? [ ],
+    }:
+    {
+      inherit
+        id
+        title
+        targets
+        transformations
+        ;
+      type = "table";
+      datasource = ds;
+      gridPos = {
+        inherit
+          x
+          y
+          w
+          h
+          ;
+      };
+      fieldConfig = {
+        defaults = {
+          inherit noValue;
+          custom = {
+            align = "auto";
+            cellOptions.type = "auto";
+            inspect = false;
+          };
+        };
+        inherit overrides;
+      };
+      options = {
+        showHeader = true;
+        cellHeight = "sm";
+        footer.show = false;
+      };
+    };
+
+  mkBarGauge =
+    {
+      id,
+      title,
+      targets,
+      x,
+      y,
+      w ? 8,
+      h ? 8,
+      unit ? "percent",
+      min ? 0,
+      max ? 100,
+      thresholds ? [
+        {
+          color = "green";
+          value = null;
+        }
+        {
+          color = "orange";
+          value = 75;
+        }
+        {
+          color = "red";
+          value = 85;
+        }
+      ],
+    }:
+    {
+      inherit id title targets;
+      type = "bargauge";
+      datasource = ds;
+      gridPos = {
+        inherit
+          x
+          y
+          w
+          h
+          ;
+      };
+      fieldConfig = {
+        defaults = {
+          inherit unit min max;
+          color.mode = "thresholds";
+          thresholds = {
+            mode = "absolute";
+            steps = thresholds;
+          };
+        };
+        overrides = [ ];
+      };
+      options = {
+        reduceOptions = {
+          calcs = [ "lastNotNull" ];
+          fields = "";
+          values = false;
+        };
+        orientation = "horizontal";
+        displayMode = "gradient";
+        showUnfilled = true;
+        valueMode = "color";
+      };
+    };
+
+  zfsHealthMappings = [
+    {
+      type = "value";
+      options = {
+        "0" = {
+          text = "ONLINE";
+          color = "green";
+        };
+        "1" = {
+          text = "DEGRADED";
+          color = "orange";
+        };
+        "2" = {
+          text = "FAULTED";
+          color = "red";
+        };
+        "3" = {
+          text = "OFFLINE";
+          color = "red";
+        };
+        "4" = {
+          text = "UNAVAIL";
+          color = "red";
+        };
+        "5" = {
+          text = "REMOVED";
+          color = "red";
+        };
+        "6" = {
+          text = "SUSPENDED";
+          color = "red";
+        };
+      };
+    }
+  ];
+
+  smartStatusMappings = [
+    {
+      type = "value";
+      options = {
+        "1" = {
+          text = "PASSED";
+          color = "green";
+        };
+        "0" = {
+          text = "FAILED";
+          color = "red";
+        };
+      };
+    }
+  ];
+
+  fieldOverride = name: props: {
+    matcher = {
+      id = "byName";
+      options = name;
+    };
+    properties = props;
+  };
+
+  prop = id: value: { inherit id value; };
+in
+{
+  "homelab-home.json" = mkDashboard {
+    uid = "homelab-home";
+    title = "Home";
+    panels = [
+      (mkRow {
+        id = 1;
+        title = "Active Problems & Health";
+        y = 0;
+      })
+      (mkStat {
+        id = 2;
+        title = "Failed Systemd Units";
+        expr = ''count(node_systemd_unit_state{instance=~"$instance",state="failed"} == 1) or vector(0)'';
+        x = 0;
+        y = 1;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "red";
+            value = 1;
+          }
+        ];
+      })
+      (mkStat {
+        id = 3;
+        title = "Firing Alerts";
+        expr = ''count(ALERTS{alertstate="firing"}) or vector(0)'';
+        x = 4;
+        y = 1;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "red";
+            value = 1;
+          }
+        ];
+      })
+      (mkStat {
+        id = 4;
+        title = "ZFS Pool Health";
+        expr = "max(zfs_pool_health)";
+        x = 8;
+        y = 1;
+        mappings = zfsHealthMappings;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 1;
+          }
+          {
+            color = "red";
+            value = 2;
+          }
+        ];
+        links = [
+          {
+            title = "ZFS & Storage";
+            url = "/d/homelab-zfs";
+          }
+        ];
+      })
+      (mkStat {
+        id = 5;
+        title = "Max Temp";
+        expr = ''max(max(node_hwmon_temp_celsius{instance=~"$instance"}) or vector(0)) > max(smartctl_device_temperature{temperature_type="current"}) or max(smartctl_device_temperature{temperature_type="current"})'';
+        x = 12;
+        y = 1;
+        unit = "celsius";
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 75;
+          }
+          {
+            color = "red";
+            value = 85;
+          }
+        ];
+        links = [
+          {
+            title = "Temperatures & AMD GPU";
+            url = "/d/homelab-hardware";
+          }
+        ];
+      })
+      (mkStat {
+        id = 6;
+        title = "Critical CVEs";
+        expr = ''sum(cve_report_vulnerabilities{severity="critical"})'';
+        x = 16;
+        y = 1;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 1;
+          }
+          {
+            color = "red";
+            value = 50;
+          }
+        ];
+        links = [
+          {
+            title = "CVE Security Report";
+            url = "/d/homelab-cve";
+          }
+        ];
+      })
+      (mkStat {
+        id = 7;
+        title = "Fixable CVEs";
+        expr = ''sum(cve_report_vulnerabilities{actionability="fixable_by_lock_update"})'';
+        x = 20;
+        y = 1;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "blue";
+            value = 1;
+          }
+        ];
+        links = [
+          {
+            title = "CVE Security Report";
+            url = "/d/homelab-cve";
+          }
+        ];
+      })
+      (mkTable {
+        id = 8;
+        title = "Failed Systemd Units";
+        x = 0;
+        y = 5;
+        w = 12;
+        h = 6;
+        noValue = "No failed systemd units";
+        targets = [
+          (mkTarget {
+            expr = ''node_systemd_unit_state{instance=~"$instance",state="failed"} == 1'';
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+                __name__ = true;
+                Value = true;
+                job = true;
+                state = true;
+                type = true;
+              };
+              renameByName = {
+                name = "Unit";
+                instance = "Host";
+              };
+            };
+          }
+        ];
+      })
+      (mkTable {
+        id = 9;
+        title = "Firing Alerts";
+        x = 12;
+        y = 5;
+        w = 12;
+        h = 6;
+        noValue = "No firing alerts";
+        targets = [
+          (mkTarget {
+            expr = ''ALERTS{alertstate="firing"}'';
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+                __name__ = true;
+                Value = true;
+                alertstate = true;
+              };
+              renameByName = {
+                alertname = "Alert";
+                severity = "Severity";
+                instance = "Host";
+              };
+            };
+          }
+        ];
+      })
+      (mkRow {
+        id = 10;
+        title = "Compute & Network";
+        y = 11;
+      })
+      (mkTimeseries {
+        id = 11;
+        title = "CPU Usage";
+        x = 0;
+        y = 12;
+        w = 8;
+        h = 8;
+        unit = "percent";
+        min = 0;
+        max = 100;
+        stacking = "normal";
+        fillOpacity = 40;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''avg(rate(node_cpu_seconds_total{instance=~"$instance",mode="user"}[$__rate_interval])) * 100'';
+            legendFormat = "User";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''avg(rate(node_cpu_seconds_total{instance=~"$instance",mode="system"}[$__rate_interval])) * 100'';
+            legendFormat = "System";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = ''avg(rate(node_cpu_seconds_total{instance=~"$instance",mode="iowait"}[$__rate_interval])) * 100'';
+            legendFormat = "IOWait";
+          })
+          (mkTarget {
+            refId = "D";
+            expr = ''avg(sum without(mode) (rate(node_cpu_seconds_total{instance=~"$instance",mode=~".*irq"}[$__rate_interval]))) * 100'';
+            legendFormat = "IRQ";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 12;
+        title = "Memory Usage";
+        x = 8;
+        y = 12;
+        w = 8;
+        h = 8;
+        unit = "bytes";
+        min = 0;
+        fillOpacity = 25;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''node_memory_MemTotal_bytes{instance=~"$instance"}'';
+            legendFormat = "Total";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''node_memory_MemTotal_bytes{instance=~"$instance"} - node_memory_MemFree_bytes{instance=~"$instance"} - node_memory_Cached_bytes{instance=~"$instance"} - node_memory_Buffers_bytes{instance=~"$instance"} - node_memory_SReclaimable_bytes{instance=~"$instance"}'';
+            legendFormat = "Used";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = ''node_memory_Cached_bytes{instance=~"$instance"} + node_memory_Buffers_bytes{instance=~"$instance"} + node_memory_SReclaimable_bytes{instance=~"$instance"}'';
+            legendFormat = "Cache & Buffers";
+          })
+          (mkTarget {
+            refId = "D";
+            expr = ''node_memory_MemFree_bytes{instance=~"$instance"}'';
+            legendFormat = "Free";
+          })
+          (mkTarget {
+            refId = "E";
+            expr = ''node_memory_SwapTotal_bytes{instance=~"$instance"} - node_memory_SwapFree_bytes{instance=~"$instance"}'';
+            legendFormat = "Swap Used";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 13;
+        title = "Network Traffic";
+        x = 16;
+        y = 12;
+        w = 8;
+        h = 8;
+        unit = "bps";
+        fillOpacity = 15;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''rate(node_network_receive_bytes_total{instance=~"$instance",device!="lo"}[$__rate_interval]) * 8'';
+            legendFormat = "{{device}} RX";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''-rate(node_network_transmit_bytes_total{instance=~"$instance",device!="lo"}[$__rate_interval]) * 8'';
+            legendFormat = "{{device}} TX";
+          })
+        ];
+      })
+      (mkRow {
+        id = 14;
+        title = "Storage Overview";
+        y = 20;
+      })
+      (mkTimeseries {
+        id = 15;
+        title = "Disk Throughput (HDD vs SSD)";
+        x = 0;
+        y = 21;
+        w = 8;
+        h = 8;
+        unit = "Bps";
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''rate(node_disk_read_bytes_total{instance=~"$instance",device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval]) * on(instance,device) group_left(model,rotational) node_disk_info{instance=~"$instance"}'';
+            legendFormat = "{{device}} ({{model}}) R";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''-rate(node_disk_written_bytes_total{instance=~"$instance",device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval]) * on(instance,device) group_left(model,rotational) node_disk_info{instance=~"$instance"}'';
+            legendFormat = "{{device}} ({{model}}) W";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 16;
+        title = "Disk IOPS (HDD vs SSD)";
+        x = 8;
+        y = 21;
+        w = 8;
+        h = 8;
+        unit = "iops";
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''rate(node_disk_reads_completed_total{instance=~"$instance",device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval])'';
+            legendFormat = "{{device}} R";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''-rate(node_disk_writes_completed_total{instance=~"$instance",device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval])'';
+            legendFormat = "{{device}} W";
+          })
+        ];
+      })
+      (mkBarGauge {
+        id = 17;
+        title = "Disk Space Used (Real Storage)";
+        x = 16;
+        y = 21;
+        w = 8;
+        h = 8;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''(1 - (node_filesystem_avail_bytes{instance=~"$instance",mountpoint=~"/|/boot"} / node_filesystem_size_bytes{instance=~"$instance",mountpoint=~"/|/boot"})) * 100'';
+            legendFormat = "{{mountpoint}}";
+            instant = true;
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "(zfs_pool_allocated_bytes / zfs_pool_size_bytes) * 100";
+            legendFormat = "zfs:{{pool}}";
+            instant = true;
+          })
+        ];
+      })
+    ];
+  };
+
+  "homelab-processes.json" = mkDashboard {
+    uid = "homelab-processes";
+    title = "Processes & Disk I/O";
+    templating = [ ];
+    panels = [
+      (mkTimeseries {
+        id = 1;
+        title = "Top 12 Processes — Disk Write";
+        x = 0;
+        y = 0;
+        w = 12;
+        h = 8;
+        unit = "Bps";
+        targets = [
+          (mkTarget {
+            expr = "topk(12, rate(namedprocess_namegroup_write_bytes_total[$__rate_interval]))";
+            legendFormat = "{{groupname}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 2;
+        title = "Top 12 Processes — Disk Read";
+        x = 12;
+        y = 0;
+        w = 12;
+        h = 8;
+        unit = "Bps";
+        targets = [
+          (mkTarget {
+            expr = "topk(12, rate(namedprocess_namegroup_read_bytes_total[$__rate_interval]))";
+            legendFormat = "{{groupname}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 3;
+        title = "Top 12 Processes — CPU Usage";
+        x = 0;
+        y = 8;
+        w = 12;
+        h = 8;
+        unit = "percent";
+        targets = [
+          (mkTarget {
+            expr = "topk(12, sum by (groupname) (rate(namedprocess_namegroup_cpu_seconds_total[$__rate_interval])) * 100)";
+            legendFormat = "{{groupname}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 4;
+        title = "Top 12 Processes — Memory (RSS)";
+        x = 12;
+        y = 8;
+        w = 12;
+        h = 8;
+        unit = "bytes";
+        targets = [
+          (mkTarget {
+            expr = ''topk(12, namedprocess_namegroup_memory_bytes{memtype="resident"})'';
+            legendFormat = "{{groupname}}";
+          })
+        ];
+      })
+      (mkTable {
+        id = 5;
+        title = "Top Processes (Current Snapshot)";
+        x = 0;
+        y = 16;
+        w = 24;
+        h = 10;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "topk(25, rate(namedprocess_namegroup_write_bytes_total[1m]))";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "topk(25, rate(namedprocess_namegroup_read_bytes_total[1m]))";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = "sum by (groupname) (rate(namedprocess_namegroup_cpu_seconds_total[1m])) * 100";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "D";
+            expr = ''namedprocess_namegroup_memory_bytes{memtype="resident"}'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "E";
+            expr = "namedprocess_namegroup_num_procs";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "F";
+            expr = "namedprocess_namegroup_open_filedesc";
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "merge";
+            options = { };
+          }
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+                instance = true;
+                job = true;
+                memtype = true;
+              };
+              renameByName = {
+                groupname = "Process";
+                "Value #A" = "Write/s";
+                "Value #B" = "Read/s";
+                "Value #C" = "CPU %";
+                "Value #D" = "RAM (RSS)";
+                "Value #E" = "Procs";
+                "Value #F" = "Open FDs";
+              };
+            };
+          }
+        ];
+        overrides = [
+          (fieldOverride "Write/s" [ (prop "unit" "Bps") ])
+          (fieldOverride "Read/s" [ (prop "unit" "Bps") ])
+          (fieldOverride "CPU %" [ (prop "unit" "percent") ])
+          (fieldOverride "RAM (RSS)" [ (prop "unit" "bytes") ])
+        ];
+      })
+    ];
+  };
+
+  "homelab-hardware.json" = mkDashboard {
+    uid = "homelab-hardware";
+    title = "Temperatures & AMD GPU";
+    panels = [
+      (mkRow {
+        id = 1;
+        title = "Temperatures";
+        y = 0;
+      })
+      (mkTimeseries {
+        id = 2;
+        title = "CPU Temperatures";
+        x = 0;
+        y = 1;
+        w = 8;
+        h = 8;
+        unit = "celsius";
+        targets = [
+          (mkTarget {
+            expr = ''node_hwmon_temp_celsius{instance=~"$instance",chip=~".*coretemp.*"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance"}'';
+            legendFormat = "{{label}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 3;
+        title = "AMD GPU Temperatures";
+        x = 8;
+        y = 1;
+        w = 8;
+        h = 8;
+        unit = "celsius";
+        targets = [
+          (mkTarget {
+            expr = ''node_hwmon_temp_celsius{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance",chip_name="amdgpu"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance"}'';
+            legendFormat = "GPU {{label}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 4;
+        title = "Disk Temperatures (NVMe & SATA)";
+        x = 16;
+        y = 1;
+        w = 8;
+        h = 8;
+        unit = "celsius";
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''node_hwmon_temp_celsius{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance",chip_name="nvme"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance"}'';
+            legendFormat = "{{chip}} {{label}}";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''smartctl_device_temperature{temperature_type="current"}'';
+            legendFormat = "smart:{{device}}";
+          })
+        ];
+      })
+      (mkRow {
+        id = 5;
+        title = "AMD GPU (nvtop-style)";
+        y = 9;
+      })
+      (mkTimeseries {
+        id = 6;
+        title = "GPU Busy %";
+        x = 0;
+        y = 10;
+        w = 12;
+        h = 8;
+        unit = "percent";
+        min = 0;
+        max = 100;
+        fillOpacity = 25;
+        targets = [
+          (mkTarget {
+            expr = ''node_drm_gpu_busy_percent{instance=~"$instance"}'';
+            legendFormat = "{{card}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 7;
+        title = "GPU VRAM Usage";
+        x = 12;
+        y = 10;
+        w = 12;
+        h = 8;
+        unit = "bytes";
+        min = 0;
+        fillOpacity = 25;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''node_drm_memory_vram_used_bytes{instance=~"$instance"}'';
+            legendFormat = "{{card}} Used";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''node_drm_memory_vram_size_bytes{instance=~"$instance"}'';
+            legendFormat = "{{card}} Total";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 8;
+        title = "GPU Power (PPT)";
+        x = 0;
+        y = 18;
+        w = 6;
+        h = 7;
+        unit = "watt";
+        min = 0;
+        targets = [
+          (mkTarget {
+            expr = ''node_hwmon_power_average_watt{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance",chip_name="amdgpu"}'';
+            legendFormat = "PPT";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 9;
+        title = "All Fan Speeds";
+        x = 6;
+        y = 18;
+        w = 6;
+        h = 7;
+        unit = "rotrpm";
+        min = 0;
+        targets = [
+          (mkTarget {
+            expr = ''node_hwmon_fan_rpm{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance"}'';
+            legendFormat = "{{chip_name}} {{sensor}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 10;
+        title = "GPU Clocks";
+        x = 12;
+        y = 18;
+        w = 6;
+        h = 7;
+        unit = "rotmhz";
+        min = 0;
+        targets = [
+          (mkTarget {
+            expr = ''node_hwmon_freq_freq_mhz{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance",chip_name="amdgpu"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance"}'';
+            legendFormat = "{{label}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 11;
+        title = "GPU Voltage";
+        x = 18;
+        y = 18;
+        w = 6;
+        h = 7;
+        unit = "volt";
+        min = 0;
+        targets = [
+          (mkTarget {
+            expr = ''node_hwmon_in_volts{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance",chip_name="amdgpu"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance"}'';
+            legendFormat = "{{label}}";
+          })
+        ];
+      })
+    ];
+  };
+
+  "homelab-zfs.json" = mkDashboard {
+    uid = "homelab-zfs";
+    title = "ZFS & Storage";
+    templating = [ ];
+    panels = [
+      (mkStat {
+        id = 1;
+        title = "Pool Health";
+        expr = "max(zfs_pool_health)";
+        x = 0;
+        y = 0;
+        w = 6;
+        mappings = zfsHealthMappings;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 1;
+          }
+          {
+            color = "red";
+            value = 2;
+          }
+        ];
+      })
+      (mkStat {
+        id = 2;
+        title = "Pool Size";
+        expr = "sum(zfs_pool_size_bytes)";
+        x = 6;
+        y = 0;
+        w = 6;
+        unit = "bytes";
+      })
+      (mkStat {
+        id = 3;
+        title = "Pool Free";
+        expr = "sum(zfs_pool_free_bytes)";
+        x = 12;
+        y = 0;
+        w = 6;
+        unit = "bytes";
+      })
+      (mkStat {
+        id = 4;
+        title = "Pool Used %";
+        expr = "max((zfs_pool_allocated_bytes / zfs_pool_size_bytes) * 100)";
+        x = 18;
+        y = 0;
+        w = 6;
+        unit = "percent";
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 75;
+          }
+          {
+            color = "red";
+            value = 85;
+          }
+        ];
+      })
+      (mkTimeseries {
+        id = 5;
+        title = "ZFS Pool Capacity Over Time";
+        x = 0;
+        y = 4;
+        w = 12;
+        h = 8;
+        unit = "bytes";
+        min = 0;
+        fillOpacity = 25;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "zfs_pool_allocated_bytes";
+            legendFormat = "{{pool}} Allocated";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "zfs_pool_free_bytes";
+            legendFormat = "{{pool}} Free";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 6;
+        title = "ZFS ARC Size";
+        x = 12;
+        y = 4;
+        w = 6;
+        h = 8;
+        unit = "bytes";
+        min = 0;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "node_zfs_arc_size";
+            legendFormat = "ARC Size";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "node_zfs_arc_c_max";
+            legendFormat = "ARC Max";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 7;
+        title = "ZFS ARC Hit Ratio";
+        x = 18;
+        y = 4;
+        w = 6;
+        h = 8;
+        unit = "percent";
+        min = 0;
+        max = 100;
+        targets = [
+          (mkTarget {
+            expr = "rate(node_zfs_arc_hits[$__rate_interval]) / (rate(node_zfs_arc_hits[$__rate_interval]) + rate(node_zfs_arc_misses[$__rate_interval])) * 100";
+            legendFormat = "Hit Ratio";
+          })
+        ];
+      })
+      (mkTable {
+        id = 8;
+        title = "SMART Disk Health Summary";
+        x = 0;
+        y = 12;
+        w = 24;
+        h = 8;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "smartctl_device_smart_status";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''smartctl_device_temperature{temperature_type="current"}'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = "smartctl_device_power_on_seconds / 86400";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "D";
+            expr = "smartctl_device_percentage_used";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "E";
+            expr = "smartctl_device_media_errors";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "F";
+            expr = ''smartctl_device_attribute{attribute_name="Reallocated_Sector_Ct",attribute_value_type="raw"}'';
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "merge";
+            options = { };
+          }
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+                instance = true;
+                job = true;
+                temperature_type = true;
+                attribute_flags_long = true;
+                attribute_flags_short = true;
+                attribute_id = true;
+                attribute_name = true;
+                attribute_value_type = true;
+              };
+              renameByName = {
+                device = "Device";
+                "Value #A" = "SMART Status";
+                "Value #B" = "Temp";
+                "Value #C" = "Power-On (days)";
+                "Value #D" = "NVMe Wear %";
+                "Value #E" = "Media Errors";
+                "Value #F" = "Reallocated Sectors";
+              };
+            };
+          }
+        ];
+        overrides = [
+          (fieldOverride "SMART Status" [ (prop "mappings" smartStatusMappings) ])
+          (fieldOverride "Temp" [ (prop "unit" "celsius") ])
+          (fieldOverride "Power-On (days)" [ (prop "decimals" 0) ])
+          (fieldOverride "NVMe Wear %" [ (prop "unit" "percent") ])
+        ];
+      })
+    ];
+  };
+
+  "homelab-wireguard.json" = mkDashboard {
+    uid = "homelab-wireguard";
+    title = "WireGuard";
+    templating = [ ];
+    panels = [
+      (mkTable {
+        id = 1;
+        title = "WireGuard Peers";
+        x = 0;
+        y = 0;
+        w = 24;
+        h = 8;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "wireguard_latest_handshake_delay_seconds";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "wireguard_received_bytes_total";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = "wireguard_sent_bytes_total";
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "merge";
+            options = { };
+          }
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+                instance = true;
+                job = true;
+              };
+              renameByName = {
+                peer_name = "Peer";
+                public_key = "Public Key";
+                interface = "Interface";
+                allowed_ips = "Allowed IPs";
+                "Value #A" = "Last Handshake";
+                "Value #B" = "Total RX";
+                "Value #C" = "Total TX";
+              };
+            };
+          }
+        ];
+        overrides = [
+          (fieldOverride "Last Handshake" [ (prop "unit" "s") ])
+          (fieldOverride "Total RX" [ (prop "unit" "bytes") ])
+          (fieldOverride "Total TX" [ (prop "unit" "bytes") ])
+        ];
+      })
+      (mkTimeseries {
+        id = 2;
+        title = "Peer Receive Bandwidth";
+        x = 0;
+        y = 8;
+        w = 12;
+        h = 8;
+        unit = "bps";
+        targets = [
+          (mkTarget {
+            expr = "rate(wireguard_received_bytes_total[$__rate_interval]) * 8";
+            legendFormat = "{{peer_name}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 3;
+        title = "Peer Transmit Bandwidth";
+        x = 12;
+        y = 8;
+        w = 12;
+        h = 8;
+        unit = "bps";
+        targets = [
+          (mkTarget {
+            expr = "rate(wireguard_sent_bytes_total[$__rate_interval]) * 8";
+            legendFormat = "{{peer_name}}";
+          })
+        ];
+      })
+    ];
+  };
+
+  "homelab-cve.json" = mkDashboard {
+    uid = "homelab-cve";
+    title = "CVE Security Report";
+    templating = [ ];
+    panels = [
+      (mkStat {
+        id = 1;
+        title = "Last Scan Age";
+        expr = "time() - cve_report_last_run_timestamp_seconds";
+        x = 0;
+        y = 0;
+        unit = "s";
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 93600;
+          }
+          {
+            color = "red";
+            value = 129600;
+          }
+        ];
+      })
+      (mkStat {
+        id = 2;
+        title = "Scanner Errors";
+        expr = "cve_report_errors";
+        x = 4;
+        y = 0;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "red";
+            value = 1;
+          }
+        ];
+      })
+      (mkStat {
+        id = 3;
+        title = "Critical (Active)";
+        expr = ''sum(cve_report_vulnerabilities{severity="critical"})'';
+        x = 8;
+        y = 0;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "red";
+            value = 1;
+          }
+        ];
+      })
+      (mkStat {
+        id = 4;
+        title = "High (Fixable)";
+        expr = ''cve_report_vulnerabilities{severity="high",actionability="fixable_by_lock_update"}'';
+        x = 12;
+        y = 0;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 1;
+          }
+        ];
+      })
+      (mkStat {
+        id = 5;
+        title = "Total Fixable";
+        expr = ''sum(cve_report_vulnerabilities{actionability="fixable_by_lock_update"})'';
+        x = 16;
+        y = 0;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "blue";
+            value = 1;
+          }
+        ];
+      })
+      (mkStat {
+        id = 6;
+        title = "Patched";
+        expr = "cve_report_summary_patched";
+        x = 20;
+        y = 0;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+        ];
+      })
+      (mkTimeseries {
+        id = 7;
+        title = "Active CVEs by Severity Over Time";
+        x = 0;
+        y = 4;
+        w = 12;
+        h = 8;
+        unit = "short";
+        min = 0;
+        stacking = "normal";
+        fillOpacity = 35;
+        targets = [
+          (mkTarget {
+            expr = "sum by (severity) (cve_report_vulnerabilities)";
+            legendFormat = "{{severity}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 8;
+        title = "Active CVEs by Actionability Over Time";
+        x = 12;
+        y = 4;
+        w = 12;
+        h = 8;
+        unit = "short";
+        min = 0;
+        stacking = "normal";
+        fillOpacity = 35;
+        targets = [
+          (mkTarget {
+            expr = "sum by (actionability) (cve_report_vulnerabilities)";
+            legendFormat = "{{actionability}}";
+          })
+        ];
+      })
+      (mkTable {
+        id = 9;
+        title = "Vulnerabilities by Target";
+        x = 0;
+        y = 12;
+        w = 24;
+        h = 10;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''cve_report_target_vulnerabilities{severity="critical"}'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''cve_report_target_vulnerabilities{severity="high"}'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = ''cve_report_target_vulnerabilities{severity="medium"}'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "D";
+            expr = ''cve_report_target_vulnerabilities{severity="low"}'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "E";
+            expr = ''cve_report_target_vulnerabilities{severity="unknown"}'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "F";
+            expr = "cve_report_target_fixable";
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "merge";
+            options = { };
+          }
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+                __name__ = true;
+                instance = true;
+                job = true;
+                severity = true;
+              };
+              renameByName = {
+                target = "Target";
+                "Value #A" = "Critical";
+                "Value #B" = "High";
+                "Value #C" = "Medium";
+                "Value #D" = "Low";
+                "Value #E" = "Unknown";
+                "Value #F" = "Fixable";
+              };
+            };
+          }
+        ];
+      })
+    ];
+  };
+}

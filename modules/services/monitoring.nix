@@ -1,6 +1,8 @@
 let
   inherit (import ../../lib/mk-secret.nix) mkSecret;
   inherit (import ../../lib/mk-service.nix) mkService;
+  network = import ../../lib/homelab-network.nix;
+  mkDashboards = import ./_monitoring-dashboards.nix;
   secret = mkSecret {
     name = "grafana";
     moduleName = "monitoring";
@@ -9,7 +11,7 @@ let
     hosts = [ "titan" ];
   };
 in
-{ lib, ... }:
+{ self, lib, ... }:
 lib.recursiveUpdate secret {
   flake.nixosModules.monitoring = mkService {
     name = "monitoring";
@@ -46,18 +48,24 @@ lib.recursiveUpdate secret {
           pkgs.runCommand "fixed-dashboard.json" { } ''
             ${pkgs.gnused}/bin/sed 's/''${DS_[^}]*}/Prometheus/g' ${src} > $out
           '';
+        curatedDashboards = mkDashboards { inherit pkgs; };
+        exporters = config.services.prometheus.exporters;
       in
       lib.recursiveUpdate secret.flake.nixosModules.monitoring {
         services.prometheus = {
           enable = true;
           port = cfg.prometheusPort;
           listenAddress = "127.0.0.1";
+          globalConfig = {
+            scrape_interval = "15s";
+            evaluation_interval = "15s";
+          };
           scrapeConfigs = [
             {
               job_name = "node";
               static_configs = [
                 {
-                  targets = [ "127.0.0.1:9100" ];
+                  targets = [ "127.0.0.1:${toString exporters.node.port}" ];
                 }
               ];
             }
@@ -65,11 +73,41 @@ lib.recursiveUpdate secret {
               job_name = "smartctl";
               static_configs = [
                 {
-                  targets = [ "127.0.0.1:9633" ];
+                  targets = [ "127.0.0.1:${toString exporters.smartctl.port}" ];
                 }
               ];
             }
-          ];
+          ]
+          ++ lib.optional exporters.process.enable {
+            job_name = "process";
+            static_configs = [
+              {
+                targets = [ "127.0.0.1:${toString exporters.process.port}" ];
+              }
+            ];
+          }
+          ++ lib.optional exporters.zfs.enable {
+            job_name = "zfs";
+            static_configs = [
+              {
+                targets = [ "127.0.0.1:${toString exporters.zfs.port}" ];
+              }
+            ];
+          }
+          ++ lib.optional exporters.wireguard.enable {
+            job_name = "wireguard";
+            static_configs = [
+              {
+                targets = [ "127.0.0.1:${toString exporters.wireguard.port}" ];
+              }
+            ];
+            metric_relabel_configs = lib.mapAttrsToList (name: host: {
+              source_labels = [ "public_key" ];
+              regex = lib.escapeRegex host.publicKey;
+              target_label = "peer_name";
+              replacement = name;
+            }) network.hosts;
+          };
         };
 
         services.grafana = {
@@ -89,11 +127,14 @@ lib.recursiveUpdate secret {
             // lib.optionalAttrs useProxyAuth {
               disable_initial_admin_creation = true;
             };
-          }
-          // lib.optionalAttrs useProxyAuth {
             users = {
+              home_page = "/d/homelab-home";
+            }
+            // lib.optionalAttrs useProxyAuth {
               auto_assign_org_role = "Admin";
             };
+          }
+          // lib.optionalAttrs useProxyAuth {
             auth = {
               disable_login_form = true;
               signout_redirect_url = "${config.services.tinyauth-extra.appUrl}/logout";
@@ -113,18 +154,44 @@ lib.recursiveUpdate secret {
           };
           provision = {
             enable = true;
-            datasources.settings.datasources = [
-              {
-                name = "Prometheus";
-                type = "prometheus";
-                url = "http://127.0.0.1:${toString cfg.prometheusPort}";
-                isDefault = true;
-              }
-            ];
+            datasources.settings = {
+              apiVersion = 1;
+              prune = true;
+              deleteDatasources = [
+                {
+                  name = "Prometheus";
+                  orgId = 1;
+                }
+              ];
+              datasources = [
+                {
+                  name = "Prometheus";
+                  uid = "prometheus";
+                  type = "prometheus";
+                  url = "http://127.0.0.1:${toString cfg.prometheusPort}";
+                  isDefault = true;
+                  jsonData = {
+                    timeInterval = "15s";
+                  };
+                }
+              ];
+            };
             dashboards.settings.providers = [
               {
-                name = "default";
-                options.path = pkgs.linkFarm "grafana-dashboards" [
+                name = "Homelab";
+                folder = "Homelab";
+                type = "file";
+                disableDeletion = true;
+                options.path = pkgs.linkFarm "grafana-homelab-dashboards" (
+                  lib.mapAttrsToList (name: path: { inherit name path; }) curatedDashboards
+                );
+              }
+              {
+                name = "Reference";
+                folder = "Reference";
+                type = "file";
+                disableDeletion = true;
+                options.path = pkgs.linkFarm "grafana-reference-dashboards" [
                   {
                     name = "node-exporter-full.json";
                     path = fixDashboard (
@@ -150,4 +217,163 @@ lib.recursiveUpdate secret {
         };
       };
   };
+
+  perSystem =
+    { pkgs, system, ... }:
+    lib.optionalAttrs (system == "x86_64-linux") {
+      checks.grafana-provisioning =
+        let
+          titanGrafana = self.nixosConfigurations.titan.config.services.grafana;
+          settingsFormatIni = pkgs.formats.ini {
+            listToValue = lib.concatMapStringsSep " " (lib.generators.mkValueStringDefault { });
+            mkKeyValue = lib.generators.mkKeyValueDefault {
+              mkValueString = v: if v == null then "" else lib.generators.mkValueStringDefault { } v;
+            } "=";
+          };
+          testConfigIni = settingsFormatIni.generate "grafana-test-config.ini" (
+            lib.recursiveUpdate titanGrafana.settings {
+              server.http_port = 13001;
+              security.secret_key = "test-secret-key-for-nix-check";
+              analytics = {
+                reporting_enabled = false;
+                check_for_updates = false;
+                check_for_plugin_updates = false;
+              };
+            }
+          );
+          legacyDatasourceYaml = pkgs.writeText "legacy-datasource.yaml" (
+            builtins.toJSON {
+              apiVersion = 1;
+              datasources = [
+                {
+                  name = "Prometheus";
+                  type = "prometheus";
+                  access = "proxy";
+                  url = "http://127.0.0.1:${toString self.nixosConfigurations.titan.config.services.monitoring.prometheusPort}";
+                  isDefault = true;
+                }
+              ];
+            }
+          );
+          legacyProv = pkgs.runCommand "grafana-legacy-provisioning" { } ''
+            mkdir -p $out/{alerting,dashboards,datasources,plugins}
+            ln -s ${legacyDatasourceYaml} $out/datasources/datasource.yaml
+          '';
+        in
+        pkgs.runCommand "grafana-provisioning-check"
+          {
+            nativeBuildInputs = [
+              pkgs.curl
+              pkgs.jq
+            ];
+          }
+          ''
+            set -euo pipefail
+
+            PID=""
+            cleanup() {
+              if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+                kill "$PID" 2>/dev/null || true
+                wait "$PID" 2>/dev/null || true
+              fi
+              PID=""
+            }
+            trap cleanup EXIT
+
+            run_grafana_and_check() {
+              local work_dir="$1"
+              local prov_dir="$2"
+              local expect_uid="$3"
+              local log_file="$work_dir/grafana.log"
+
+              mkdir -p "$work_dir"/{data,logs,plugins}
+              ln -sfn ${titanGrafana.package}/share/grafana/conf "$work_dir/conf"
+
+              GF_PATHS_DATA="$work_dir/data" \
+              GF_PATHS_LOGS="$work_dir/logs" \
+              GF_PATHS_PLUGINS="$work_dir/plugins" \
+              GF_PATHS_PROVISIONING="$prov_dir" \
+              GF_DATABASE_PATH="$work_dir/data/grafana.db" \
+              GF_PLUGINS_PREINSTALL_DISABLED=true \
+                ${lib.getExe titanGrafana.package} server -homepath "$work_dir" -config ${testConfigIni} >"$log_file" 2>&1 &
+              PID=$!
+
+              local ready=0
+              for _ in $(seq 1 60); do
+                if ! kill -0 "$PID" 2>/dev/null; then
+                  echo "Grafana exited prematurely! Log output:" >&2
+                  cat "$log_file" >&2
+                  exit 1
+                fi
+                if curl -sf http://127.0.0.1:13001/api/health >/dev/null 2>&1; then
+                  ready=1
+                  break
+                fi
+                sleep 0.5
+              done
+
+              if [ "$ready" -ne 1 ]; then
+                echo "Timed out waiting for Grafana /api/health! Log output:" >&2
+                cat "$log_file" >&2
+                exit 1
+              fi
+
+              if [ -n "$expect_uid" ]; then
+                local auth_args=(-H "Remote-User: testadmin" -H "Remote-Email: test@example.com" -H "Remote-Name: Test Admin")
+
+                local role_json
+                role_json="$(curl -sf "''${auth_args[@]}" http://127.0.0.1:13001/api/user/orgs)"
+                local role
+                role="$(echo "$role_json" | jq -r '.[0].role')"
+                echo "Proxy auth org role: $role"
+                if [ "$role" != "Admin" ]; then
+                  echo "Expected org role=Admin, got: $role (response: $role_json)" >&2
+                  cat "$log_file" >&2
+                  exit 1
+                fi
+
+                local ds_json
+                ds_json="$(curl -sf "''${auth_args[@]}" http://127.0.0.1:13001/api/datasources)"
+                local ds_uid
+                ds_uid="$(echo "$ds_json" | jq -r '.[] | select(.name == "Prometheus") | .uid')"
+                echo "Prometheus datasource UID: $ds_uid"
+                if [ "$ds_uid" != "$expect_uid" ]; then
+                  echo "Expected Prometheus datasource UID=$expect_uid, got: $ds_uid" >&2
+                  echo "$ds_json" >&2
+                  exit 1
+                fi
+
+                local dash_json
+                dash_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/search?type=dash-db")"
+                local dash_count
+                dash_count="$(echo "$dash_json" | jq 'length')"
+                echo "Dashboard count: $dash_count"
+                if [ "$dash_count" -lt 8 ]; then
+                  echo "Expected at least 8 dashboards, got: $dash_count" >&2
+                  echo "$dash_json" >&2
+                  exit 1
+                fi
+
+                for uid in homelab-home homelab-processes homelab-hardware homelab-zfs homelab-wireguard homelab-cve; do
+                  if ! echo "$dash_json" | jq -e --arg uid "$uid" 'any(.[]; .uid == $uid)' >/dev/null; then
+                    echo "Missing expected dashboard UID: $uid" >&2
+                    echo "$dash_json" >&2
+                    exit 1
+                  fi
+                done
+              fi
+
+              cleanup
+            }
+
+            echo "=== Test 1: Fresh DB provisioning ==="
+            run_grafana_and_check "$TMPDIR/fresh" "${titanGrafana.settings.paths.provisioning}" "prometheus"
+
+            echo "=== Test 2: Upgrade from legacy UID-less Prometheus datasource ==="
+            run_grafana_and_check "$TMPDIR/upgrade" "${legacyProv}" ""
+            run_grafana_and_check "$TMPDIR/upgrade" "${titanGrafana.settings.paths.provisioning}" "prometheus"
+
+            echo "OK: fresh and legacy-upgrade Grafana provisioning checks passed" > $out
+          '';
+    };
 }
