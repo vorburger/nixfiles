@@ -64,6 +64,8 @@
                 "scan"
               else if name == "cve-report" then
                 "report"
+              else if name == "cve-upload" then
+                "upload"
               else
                 "run"
             }" "$@"
@@ -170,13 +172,21 @@
         cve-report = (mkCveBin "cve-report") // {
           meta.mainProgram = "cve-report";
         };
+        cve-upload = (mkCveBin "cve-upload") // {
+          meta.mainProgram = "cve-upload";
+        };
         cve = (mkCveBin "cve") // {
           meta.mainProgram = "cve";
         };
       };
 
       checks = {
-        inherit (self'.packages) cve cve-scan cve-report;
+        inherit (self'.packages)
+          cve
+          cve-scan
+          cve-report
+          cve-upload
+          ;
         cve-tests = pkgs.runCommand "cve-tests" { buildInputs = [ cvePython ]; } ''
           python3 -m unittest discover -s ${./cve} -p 'test_*.py' -v
           touch $out
@@ -198,6 +208,11 @@
           name = "cve-report";
           package = self'.packages.cve-report;
           help = "Render Markdown CVE report with nixtracker & nixprs enrichment";
+        }
+        {
+          name = "cve-upload";
+          package = self'.packages.cve-upload;
+          help = "Upload vulns.sarif to GitHub Code Scanning";
         }
       ];
     };

@@ -60,7 +60,10 @@ mkHost {
           role = "server";
         };
         services.nixarr.enable = !vmTest;
-        services.cve-report.enable = !vmTest;
+        services.cve-report = {
+          enable = !vmTest;
+          githubUpload.enable = true;
+        };
 
         # https://gemini.google.com/app/f5b916a13356f424
         # https://github.com/vorburger/Notes/blob/master/Reference/sound.md

@@ -1,14 +1,18 @@
 """Offline unit tests for modules/tools/cve/cve.py."""
 
 import argparse
+import base64
 import csv
+import gzip
 import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from typing import Self
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -461,6 +465,567 @@ class TokenFailFastTests(unittest.TestCase):
         self.assertEqual(cve.resolve_github_token({"GH_TOKEN": "a"}), "a")
         self.assertEqual(cve.resolve_github_token({"GITHUB_TOKEN": "b"}), "b")
         self.assertEqual(cve.resolve_github_token({}), "")
+
+
+class _FakeHttpResponse:
+    def __init__(self, status: int, body: dict[str, object]) -> None:
+        self.status = status
+        self._data = json.dumps(body).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._data
+
+    def getcode(self) -> int:
+        return self.status
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+def _make_http_error(
+    url: str,
+    code: int,
+    body: dict[str, object],
+    headers: dict[str, str] | None = None,
+) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        url=url,
+        code=code,
+        msg=f"HTTP {code}",
+        hdrs=headers or {},  # type: ignore[arg-type]
+        fp=io.BytesIO(json.dumps(body).encode("utf-8")),
+    )
+
+
+class SarifEnrichmentTests(unittest.TestCase):
+    def test_category_ids_and_disambiguation(self) -> None:
+        counts = {"union-nixpkgs": 1, "union-nixpkgs-stable": 1, "root-nixpkgs": 2}
+        self.assertEqual(
+            cve.sarif_category_id("union-nixpkgs", "union-nixpkgs", counts),
+            "nixfiles-cve/nixpkgs/",
+        )
+        self.assertEqual(
+            cve.sarif_category_id(
+                "union-nixpkgs-stable", "union-nixpkgs-stable", counts
+            ),
+            "nixfiles-cve/nixpkgs-stable/",
+        )
+        self.assertEqual(
+            cve.sarif_category_id("root-nixpkgs", "root-nixpkgs__host-ixo", counts),
+            "nixfiles-cve/root-nixpkgs__host-ixo/",
+        )
+
+    def test_merge_and_enrich_sarif_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            raw_dir = out_dir / "raw"
+            raw_dir.mkdir()
+            sarif_doc = {
+                "version": "2.1.0",
+                "runs": [
+                    {
+                        "tool": {
+                            "driver": {
+                                "name": "vulnxscan",
+                                "rules": [{"id": "CVE-2026-1001"}],
+                            }
+                        },
+                        "results": [
+                            {
+                                "ruleId": "CVE-2026-1001",
+                                "ruleIndex": 0,
+                                "level": "error",
+                                "message": {
+                                    "text": "CVE-2026-1001 affects openssl 3.0.1."
+                                },
+                                "partialFingerprints": {
+                                    "primaryLocationLineHash": "abc123",
+                                    "vulnxscan/v1": "abc123",
+                                },
+                                "locations": [
+                                    {
+                                        "physicalLocation": {
+                                            "artifactLocation": {"uri": "flake.nix"}
+                                        }
+                                    }
+                                ],
+                                "properties": {
+                                    "package": "openssl",
+                                    "version": "3.0.1",
+                                    "severity": "critical",
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+            sarif_stable = raw_dir / "union-nixpkgs-stable.sarif"
+            sarif_unstable = raw_dir / "union-nixpkgs.sarif"
+            sarif_stable.write_text(json.dumps(sarif_doc), encoding="utf-8")
+            sarif_unstable.write_text(json.dumps(sarif_doc), encoding="utf-8")
+
+            run_records = [
+                {
+                    "run_id": "union-nixpkgs-stable",
+                    "group": "union-nixpkgs-stable",
+                    "input_name": "nixpkgs-stable",
+                    "sarif_rel": "raw/union-nixpkgs-stable.sarif",
+                },
+                {
+                    "run_id": "union-nixpkgs",
+                    "group": "union-nixpkgs",
+                    "input_name": "nixpkgs",
+                    "sarif_rel": "raw/union-nixpkgs.sarif",
+                },
+            ]
+            unified = {
+                "findings": [
+                    {
+                        "run_id": "union-nixpkgs-stable",
+                        "vuln_id": "CVE-2026-1001",
+                        "package": "openssl",
+                        "version": "3.0.1",
+                        "affected_targets": ["titan", "titan-rescue"],
+                        "actionability": "fixed_in_unstable",
+                    },
+                    {
+                        "run_id": "union-nixpkgs",
+                        "vuln_id": "CVE-2026-1001",
+                        "package": "openssl",
+                        "version": "3.0.1",
+                        "affected_targets": [f"host-{i}" for i in range(12)],
+                        "actionability": "fixable_by_lock_update",
+                    },
+                ]
+            }
+
+            out_path = cve.merge_sarif_files(
+                [sarif_stable, sarif_unstable],
+                out_dir / "vulns.sarif",
+                run_records=run_records,
+                unified=unified,
+            )
+            merged = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(merged["runs"]), 2)
+
+            r_stable = merged["runs"][0]
+            self.assertEqual(
+                r_stable["automationDetails"]["id"], "nixfiles-cve/nixpkgs-stable/"
+            )
+            res_stable = r_stable["results"][0]
+            self.assertEqual(
+                res_stable["locations"][0]["physicalLocation"]["region"],
+                {"startLine": 1},
+            )
+            self.assertEqual(
+                res_stable["partialFingerprints"]["primaryLocationLineHash"], "abc123"
+            )
+            self.assertEqual(
+                res_stable["properties"]["affectedTargets"], ["titan", "titan-rescue"]
+            )
+            self.assertEqual(
+                res_stable["properties"]["actionability"], "fixed_in_unstable"
+            )
+            self.assertEqual(res_stable["properties"]["channel"], "nixpkgs-stable")
+            self.assertIn(
+                "Affected: titan, titan-rescue.", res_stable["message"]["text"]
+            )
+            self.assertIn(
+                "Actionability: fixed in nixos-unstable.", res_stable["message"]["text"]
+            )
+
+            r_unstable = merged["runs"][1]
+            self.assertEqual(
+                r_unstable["automationDetails"]["id"], "nixfiles-cve/nixpkgs/"
+            )
+            res_unstable = r_unstable["results"][0]
+            self.assertIn("(+2 more)", res_unstable["message"]["text"])
+            self.assertIn(
+                "Actionability: fixable by nix flake update.",
+                res_unstable["message"]["text"],
+            )
+
+
+class SarifFilterAndBatchTests(unittest.TestCase):
+    def test_filter_prunes_rules_remaps_indices_and_keeps_empty_runs(self) -> None:
+        sarif = {
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "automationDetails": {"id": "nixfiles-cve/nixpkgs/"},
+                    "tool": {
+                        "driver": {
+                            "name": "vulnxscan",
+                            "rules": [
+                                {"id": "CVE-LOW"},
+                                {"id": "CVE-LINUX"},
+                                {"id": "CVE-HIGH"},
+                            ],
+                        }
+                    },
+                    "results": [
+                        {
+                            "ruleId": "CVE-LOW",
+                            "ruleIndex": 0,
+                            "level": "note",
+                            "properties": {"package": "foo", "severity": "low"},
+                        },
+                        {
+                            "ruleId": "CVE-LINUX",
+                            "ruleIndex": 1,
+                            "level": "error",
+                            "properties": {"package": "linux", "severity": "critical"},
+                        },
+                        {
+                            "ruleId": "CVE-HIGH",
+                            "ruleIndex": 2,
+                            "level": "error",
+                            "properties": {"package": "curl", "severity": "high"},
+                        },
+                    ],
+                },
+                {
+                    "automationDetails": {"id": "nixfiles-cve/nixpkgs-stable/"},
+                    "tool": {
+                        "driver": {
+                            "name": "vulnxscan",
+                            "rules": [{"id": "CVE-LOW"}],
+                        }
+                    },
+                    "results": [
+                        {
+                            "ruleId": "CVE-LOW",
+                            "ruleIndex": 0,
+                            "level": "note",
+                            "properties": {"package": "bar", "severity": "low"},
+                        }
+                    ],
+                },
+            ],
+        }
+
+        filtered = cve.filter_sarif_document(
+            sarif, min_severity="high", exclude_packages=["linux"]
+        )
+        # Original input must not be mutated.
+        self.assertEqual(len(sarif["runs"][0]["results"]), 3)
+
+        r0 = filtered["runs"][0]
+        self.assertEqual([r["id"] for r in r0["tool"]["driver"]["rules"]], ["CVE-HIGH"])
+        self.assertEqual(len(r0["results"]), 1)
+        self.assertEqual(r0["results"][0]["ruleId"], "CVE-HIGH")
+        self.assertEqual(r0["results"][0]["ruleIndex"], 0)
+
+        # Empty run preserved with category so GitHub closes stale alerts.
+        r1 = filtered["runs"][1]
+        self.assertEqual(r1["automationDetails"]["id"], "nixfiles-cve/nixpkgs-stable/")
+        self.assertEqual(r1["results"], [])
+        self.assertEqual(r1["tool"]["driver"]["rules"], [])
+
+    def test_prepare_batches_splits_by_run_count_and_size(self) -> None:
+        sarif = {
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "automationDetails": {"id": f"nixfiles-cve/run-{i}/"},
+                    "tool": {"driver": {"name": "vulnxscan", "rules": []}},
+                    "results": [
+                        {
+                            "ruleId": f"CVE-{i}",
+                            "message": {
+                                "text": "".join(
+                                    f"{(i * 37 + j * 13) % 97:02x}" for j in range(120)
+                                )
+                            },
+                        }
+                    ],
+                }
+                for i in range(5)
+            ],
+        }
+        by_runs = cve.prepare_sarif_batches(sarif, max_runs=2, max_gzip_bytes=100_000)
+        self.assertEqual(len(by_runs), 3)
+        self.assertEqual([len(doc["runs"]) for doc, _ in by_runs], [2, 2, 1])
+
+        single_gz = max(
+            len(cve.encode_sarif_gzip(cve._make_sarif_envelope(sarif, [run])))
+            for run in sarif["runs"]
+        )
+        by_size = cve.prepare_sarif_batches(
+            sarif, max_runs=20, max_gzip_bytes=single_gz + 10
+        )
+        self.assertGreater(len(by_size), 1)
+        for doc, gz in by_size:
+            self.assertLessEqual(len(gz), single_gz + 10)
+            decoded = json.loads(gzip.decompress(gz).decode("utf-8"))
+            self.assertEqual(len(decoded["runs"]), len(doc["runs"]))
+
+    def test_prepare_batches_enforces_limits(self) -> None:
+        soft_sarif = {
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "automationDetails": {"id": "nixfiles-cve/nixpkgs/"},
+                    "tool": {"driver": {"name": "vulnxscan", "rules": []}},
+                    "results": [
+                        {"ruleId": f"CVE-{i}"}
+                        for i in range(cve.GITHUB_SARIF_SOFT_MAX_RESULTS + 1)
+                    ],
+                }
+            ],
+        }
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            batches = cve.prepare_sarif_batches(soft_sarif)
+        self.assertEqual(len(batches), 1)
+        self.assertIn("soft limit", stderr.getvalue())
+
+        hard_sarif = {
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "automationDetails": {"id": "nixfiles-cve/nixpkgs/"},
+                    "tool": {"driver": {"name": "vulnxscan", "rules": []}},
+                    "results": [
+                        {"ruleId": f"CVE-{i}"}
+                        for i in range(cve.GITHUB_SARIF_HARD_MAX_RESULTS + 1)
+                    ],
+                }
+            ],
+        }
+        with self.assertRaises(cve.CveError) as ctx:
+            cve.prepare_sarif_batches(hard_sarif)
+        self.assertIn("hard limit", str(ctx.exception))
+
+
+class GithubUploadTests(unittest.TestCase):
+    def test_parse_github_repo_formats(self) -> None:
+        cases = (
+            "vorburger/nixfiles",
+            "https://github.com/vorburger/nixfiles",
+            "https://github.com/vorburger/nixfiles.git",
+            "https://github.com/vorburger/nixfiles/",
+            "ssh://git@github.com/vorburger/nixfiles.git",
+            "git@github.com:vorburger/nixfiles.git",
+        )
+        for raw in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(cve.parse_github_repo(raw), "vorburger/nixfiles")
+        for bad in ("", "https://gitlab.com/a/b", "onlyone", "a/b/c"):
+            with self.subTest(bad=bad), self.assertRaises(cve.CveError):
+                cve.parse_github_repo(bad)
+
+    def test_dirty_tree_rejected_and_dry_run_skips_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            sarif = {
+                "version": "2.1.0",
+                "runs": [
+                    {
+                        "automationDetails": {"id": "nixfiles-cve/flakes-bun/"},
+                        "tool": {"driver": {"name": "vulnxscan", "rules": []}},
+                        "results": [],
+                    }
+                ],
+            }
+            (out_dir / "vulns.sarif").write_text(json.dumps(sarif), encoding="utf-8")
+            (out_dir / "findings.json").write_text(
+                json.dumps(
+                    {
+                        "git_rev": "a" * 40,
+                        "git_dirty": True,
+                        "generated_at": "2026-12-20T01:00:00Z",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            base_args = {
+                "repo": out_dir,
+                "out": out_dir,
+                "sarif_file": None,
+                "github_repo": "vorburger/nixfiles",
+                "ref": "refs/heads/main",
+                "commit_sha": None,
+                "min_severity": "unknown",
+                "exclude_package": [],
+                "allow_dirty": False,
+                "dry_run": True,
+                "no_wait": False,
+                "wait_timeout": 30,
+            }
+            with self.assertRaises(cve.CveError) as ctx:
+                cve.run_upload_phase(argparse.Namespace(**base_args))
+            self.assertIn("dirty", str(ctx.exception))
+
+            dry_args = argparse.Namespace(**{**base_args, "allow_dirty": True})
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch("urllib.request.urlopen") as mock_urlopen,
+            ):
+                summary = cve.run_upload_phase(dry_args)
+            mock_urlopen.assert_not_called()
+            self.assertEqual(summary["github_repo"], "vorburger/nixfiles")
+            self.assertEqual(summary["batches"], 1)
+            self.assertEqual(
+                summary["categories"][0]["category"], "nixfiles-cve/flakes-bun/"
+            )
+
+    def test_upload_happy_path_polls_until_complete(self) -> None:
+        captured_requests: list[object] = []
+        sarif = {
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "automationDetails": {"id": "nixfiles-cve/nixpkgs/"},
+                    "tool": {"driver": {"name": "vulnxscan", "rules": []}},
+                    "results": [],
+                }
+            ],
+        }
+        gz = cve.encode_sarif_gzip(sarif)
+        responses = [
+            _FakeHttpResponse(
+                202,
+                {
+                    "id": "sarif-123",
+                    "url": "https://api.github.com/repos/vorburger/nixfiles/code-scanning/sarifs/sarif-123",
+                },
+            ),
+            _FakeHttpResponse(200, {"processing_status": "pending"}),
+            _FakeHttpResponse(
+                200,
+                {
+                    "processing_status": "complete",
+                    "analyses_url": "https://api.github.com/repos/vorburger/nixfiles/code-scanning/analyses",
+                },
+            ),
+        ]
+
+        def fake_urlopen(req: object, timeout: int = 60) -> _FakeHttpResponse:
+            captured_requests.append(req)
+            return responses.pop(0)
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = cve.upload_sarif_batch(
+                api_base="https://api.github.com",
+                github_repo="vorburger/nixfiles",
+                commit_sha="b" * 40,
+                ref="refs/heads/main",
+                started_at="2026-12-20T01:00:00Z",
+                gz_payload=gz,
+                token="github_pat_test",
+                wait=True,
+                wait_timeout=60,
+                sleep_fn=lambda _: None,
+            )
+
+        self.assertEqual(res["id"], "sarif-123")
+        self.assertEqual(res["processing_status"], "complete")
+        self.assertEqual(len(captured_requests), 3)
+
+        post_req = captured_requests[0]
+        self.assertEqual(post_req.get_method(), "POST")  # type: ignore[attr-defined]
+        self.assertEqual(
+            post_req.get_header("Authorization"),  # type: ignore[attr-defined]
+            "Bearer github_pat_test",
+        )
+        self.assertEqual(
+            post_req.get_header("X-github-api-version"),  # type: ignore[attr-defined]
+            cve.GITHUB_API_VERSION,
+        )
+        body = json.loads(post_req.data.decode("utf-8"))  # type: ignore[attr-defined]
+        self.assertEqual(body["commit_sha"], "b" * 40)
+        self.assertEqual(body["ref"], "refs/heads/main")
+        self.assertTrue(body["validate"])
+        round_tripped = json.loads(
+            gzip.decompress(base64.b64decode(body["sarif"])).decode("utf-8")
+        )
+        self.assertEqual(round_tripped, sarif)
+
+    def test_upload_retries_transient_503(self) -> None:
+        calls = 0
+        url = "https://api.github.com/repos/vorburger/nixfiles/code-scanning/sarifs"
+
+        def fake_urlopen(req: object, timeout: int = 60) -> _FakeHttpResponse:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise _make_http_error(url, 503, {"message": "Service Unavailable"})
+            return _FakeHttpResponse(
+                202, {"id": "sarif-retry", "url": f"{url}/sarif-retry"}
+            )
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = cve.upload_sarif_batch(
+                api_base="https://api.github.com",
+                github_repo="vorburger/nixfiles",
+                commit_sha="c" * 40,
+                ref="refs/heads/main",
+                started_at="2026-12-20T01:00:00Z",
+                gz_payload=cve.encode_sarif_gzip({"version": "2.1.0", "runs": []}),
+                token="github_pat_test",
+                wait=False,
+                sleep_fn=lambda _: None,
+            )
+        self.assertEqual(calls, 2)
+        self.assertEqual(res["id"], "sarif-retry")
+
+    def test_upload_error_diagnostics(self) -> None:
+        url = "https://api.github.com/repos/vorburger/nixfiles/code-scanning/sarifs"
+        for code, needle in (
+            (401, "401 Unauthorized"),
+            (403, "security_events: write"),
+        ):
+            with (
+                self.subTest(code=code),
+                mock.patch(
+                    "urllib.request.urlopen",
+                    side_effect=_make_http_error(url, code, {"message": "nope"}),
+                ),
+                self.assertRaises(cve.CveError) as ctx,
+            ):
+                cve.upload_sarif_batch(
+                    api_base="https://api.github.com",
+                    github_repo="vorburger/nixfiles",
+                    commit_sha="d" * 40,
+                    ref="refs/heads/main",
+                    started_at="2026-12-20T01:00:00Z",
+                    gz_payload=cve.encode_sarif_gzip({"version": "2.1.0", "runs": []}),
+                    token="github_pat_test",
+                    wait=False,
+                    sleep_fn=lambda _: None,
+                )
+            self.assertIn(needle, str(ctx.exception))
+
+        responses = [
+            _FakeHttpResponse(202, {"id": "sarif-bad", "url": f"{url}/sarif-bad"}),
+            _FakeHttpResponse(
+                200,
+                {"processing_status": "failed", "errors": ["invalid SARIF schema"]},
+            ),
+        ]
+        with (
+            mock.patch(
+                "urllib.request.urlopen", side_effect=lambda *a, **kw: responses.pop(0)
+            ),
+            self.assertRaises(cve.CveError) as ctx,
+        ):
+            cve.upload_sarif_batch(
+                api_base="https://api.github.com",
+                github_repo="vorburger/nixfiles",
+                commit_sha="d" * 40,
+                ref="refs/heads/main",
+                started_at="2026-12-20T01:00:00Z",
+                gz_payload=cve.encode_sarif_gzip({"version": "2.1.0", "runs": []}),
+                token="github_pat_test",
+                wait=True,
+                wait_timeout=30,
+                sleep_fn=lambda _: None,
+            )
+        self.assertIn("invalid SARIF schema", str(ctx.exception))
 
 
 if __name__ == "__main__":

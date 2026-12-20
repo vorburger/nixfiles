@@ -1,9 +1,12 @@
 """Multi-flake, channel-aware CVE scanner and reporter wrapping tiiuae/flakevuln."""
 
 import argparse
+import base64
+import copy
 import csv
 import fcntl
 import fnmatch
+import gzip
 import json
 import os
 import re
@@ -11,7 +14,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -30,6 +36,26 @@ DEFAULT_SYSTEM = "x86_64-linux"
 DEFAULT_TRIAGE_REL = Path("security/cve-triage.yaml")
 DEFAULT_OUT_REL = Path("output/cve-report")
 DEFAULT_NIXPRS_EXCLUDE_PACKAGES = ("linux",)
+GITHUB_API_BASE = "https://api.github.com"
+GITHUB_API_VERSION = "2022-11-28"
+GITHUB_SARIF_MAX_GZIP_BYTES = 9_500_000
+GITHUB_SARIF_MAX_RUNS = 20
+GITHUB_SARIF_SOFT_MAX_RESULTS = 5_000
+GITHUB_SARIF_HARD_MAX_RESULTS = 25_000
+DEFAULT_UPLOAD_WAIT_TIMEOUT = 180
+ACTIONABILITY_LABELS = {
+    "fixable_by_lock_update": "fixable by nix flake update",
+    "fixed_in_unstable": "fixed in nixos-unstable",
+    "unfixed_upstream": "unfixed upstream",
+}
+_SARIF_LEVEL_SEVERITY = {
+    "error": "high",
+    "warning": "medium",
+    "note": "low",
+}
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_GITHUB_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 
 TRIAGE_CSV_COLUMNS = (
     "vuln_id",
@@ -69,6 +95,25 @@ Configure a GitHub token before running with `--nixprs`:
       ragenix -e secrets/encrypted/cve-github-token.age
       (outside Fish, add `--rules secrets/rules.nix`; see docs/docs/reference/cve-report.md)
   - Or omit `--nixprs` (the default for interactive runs) to skip GitHub PR link enrichment.
+"""
+
+UPLOAD_TOKEN_HELP = """\
+Error: GitHub Code Scanning upload requires GH_TOKEN or GITHUB_TOKEN.
+
+Configure a fine-grained PAT with:
+  - Repository access: Only select repositories -> vorburger/nixfiles
+  - Repository permissions: Code scanning alerts: Read and write
+    (GitHub automatically selects Metadata: Read-only)
+
+Then pass it via:
+  - Local shell (Fish — `-x` is required so child processes inherit it):
+      set -x GH_TOKEN (gh auth token)
+  - Local shell (Bash):
+      export GH_TOKEN="$(gh auth token)"
+  - On titan (ragenix secret):
+      ragenix -e secrets/encrypted/cve-github-token.age
+      (outside Fish, add `--rules secrets/rules.nix`; see docs/docs/reference/cve-report.md)
+  - Or pass `--dry-run` to validate, filter, and batch without uploading.
 """
 
 
@@ -1178,16 +1223,171 @@ def aggregate_findings(
     }
 
 
-def merge_sarif_files(sarif_paths: Sequence[Path], out_path: Path) -> Path:
-    """Merge multiple SARIF 2.1.0 documents into a single file."""
-    merged_runs: list[Any] = []
-    for path in sarif_paths:
-        if not path.is_file():
+def sarif_category_id(group: str, run_id: str, group_counts: Mapping[str, int]) -> str:
+    """Return a GitHub Code Scanning automationDetails.id ending in '/'.
+
+    GitHub treats everything before the final '/' as the category name, so the
+    trailing slash ensures the full identifier maps cleanly to one category.
+    """
+    if group_counts.get(group, 1) > 1:
+        return f"nixfiles-cve/{_safe_id(run_id)}/"
+    clean_group = group.removeprefix("union-")
+    return f"nixfiles-cve/{_safe_id(clean_group)}/"
+
+
+def enrich_sarif_run(
+    run: Mapping[str, Any],
+    *,
+    category_id: str,
+    channel: str,
+    group: str,
+    findings_by_key: Mapping[tuple[str, str, str], Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Attach category metadata, region.startLine, affected targets, and actionability."""
+    enriched = copy.deepcopy(dict(run))
+    enriched["automationDetails"] = {"id": category_id}
+
+    for result in enriched.get("results") or []:
+        if not isinstance(result, dict):
             continue
-        data = json.loads(path.read_text(encoding="utf-8"))
-        runs = data.get("runs") or []
-        if isinstance(runs, list):
-            merged_runs.extend(runs)
+        for loc in result.get("locations") or []:
+            if not isinstance(loc, dict):
+                continue
+            phys = loc.get("physicalLocation")
+            if isinstance(phys, dict) and "region" not in phys:
+                phys["region"] = {"startLine": 1}
+
+        props = result.setdefault("properties", {})
+        if not isinstance(props, dict):
+            props = {}
+            result["properties"] = props
+
+        props["channel"] = channel
+        props["group"] = group
+
+        rule_id = _cell_str(result.get("ruleId"))
+        package = _cell_str(props.get("package"))
+        version = _cell_str(props.get("version"))
+        finding = findings_by_key.get(
+            (rule_id, package, version)
+        ) or findings_by_key.get((rule_id, package, ""))
+
+        if finding is None:
+            continue
+
+        affected = [str(x) for x in (finding.get("affected_targets") or []) if str(x)]
+        actionability = _cell_str(finding.get("actionability"))
+        if affected:
+            props["affectedTargets"] = affected
+        if actionability:
+            props["actionability"] = actionability
+
+        msg = result.setdefault("message", {})
+        if not isinstance(msg, dict):
+            msg = {"text": str(msg)}
+            result["message"] = msg
+        text = str(msg.get("text") or "").strip()
+        additions: list[str] = []
+        if affected and "Affected:" not in text:
+            shown = ", ".join(affected[:10])
+            extra = len(affected) - 10
+            if extra > 0:
+                shown = f"{shown} (+{extra} more)"
+            additions.append(f"Affected: {shown}.")
+        action_label = ACTIONABILITY_LABELS.get(actionability)
+        if action_label and "Actionability:" not in text:
+            additions.append(f"Actionability: {action_label}.")
+        if additions:
+            msg["text"] = f"{text} {' '.join(additions)}".strip()
+
+    return enriched
+
+
+def _build_findings_index_by_run(
+    unified: Mapping[str, Any] | None,
+) -> dict[str, dict[tuple[str, str, str], Mapping[str, Any]]]:
+    index: dict[str, dict[tuple[str, str, str], Mapping[str, Any]]] = {}
+    if not unified:
+        return index
+    for finding in unified.get("findings") or []:
+        if not isinstance(finding, dict):
+            continue
+        run_id = _cell_str(finding.get("run_id"))
+        vuln_id = _cell_str(finding.get("vuln_id"))
+        package = _cell_str(finding.get("package"))
+        version = _cell_str(finding.get("version"))
+        if not run_id or not vuln_id:
+            continue
+        bucket = index.setdefault(run_id, {})
+        bucket[(vuln_id, package, version)] = finding
+        bucket.setdefault((vuln_id, package, ""), finding)
+    return index
+
+
+def merge_sarif_files(
+    sarif_paths: Sequence[Path],
+    out_path: Path,
+    *,
+    run_records: Sequence[Mapping[str, Any]] | None = None,
+    unified: Mapping[str, Any] | None = None,
+) -> Path:
+    """Merge multiple SARIF 2.1.0 documents into a single file.
+
+    When `run_records` is provided, each run is enriched with a distinct
+    `automationDetails.id`, `region.startLine = 1`, affected targets, and
+    actionability derived from `unified`.
+    """
+    merged_runs: list[Any] = []
+    if run_records is not None:
+        findings_by_run = _build_findings_index_by_run(unified)
+        sarif_records: list[tuple[Mapping[str, Any], Path]] = []
+        base_dir = out_path.parent
+        for rec in run_records:
+            sarif_rel = rec.get("sarif_rel")
+            if not sarif_rel:
+                continue
+            path = base_dir / str(sarif_rel)
+            if path.is_file():
+                sarif_records.append((rec, path))
+        group_counts: dict[str, int] = {}
+        for rec, _ in sarif_records:
+            group = str(rec.get("group") or "")
+            group_counts[group] = group_counts.get(group, 0) + 1
+        for rec, path in sarif_records:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            runs = data.get("runs") or []
+            if not isinstance(runs, list):
+                continue
+            run_id = str(rec.get("run_id") or "")
+            group = str(rec.get("group") or "")
+            channel = str(rec.get("input_name") or group)
+            category_id = sarif_category_id(group, run_id, group_counts)
+            run_findings = findings_by_run.get(run_id, {})
+            for run_idx, run in enumerate(runs):
+                if not isinstance(run, dict):
+                    continue
+                eff_category = (
+                    category_id
+                    if len(runs) == 1
+                    else f"{category_id.rstrip('/')}-{run_idx + 1}/"
+                )
+                merged_runs.append(
+                    enrich_sarif_run(
+                        run,
+                        category_id=eff_category,
+                        channel=channel,
+                        group=group,
+                        findings_by_key=run_findings,
+                    )
+                )
+    else:
+        for path in sarif_paths:
+            if not path.is_file():
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+            runs = data.get("runs") or []
+            if isinstance(runs, list):
+                merged_runs.extend(runs)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "$schema": SARIF_SCHEMA_URL,
@@ -1645,7 +1845,12 @@ def run_scan_phase(args: argparse.Namespace) -> dict[str, Any]:
     tmp_path.replace(findings_path)
 
     if args.sarif:
-        merge_sarif_files(sarif_files, out_dir / "vulns.sarif")
+        merge_sarif_files(
+            sarif_files,
+            out_dir / "vulns.sarif",
+            run_records=run_records,
+            unified=unified,
+        )
 
     print(f"Wrote unified findings: {findings_path}")
     return unified
@@ -1741,17 +1946,569 @@ def run_report_phase(args: argparse.Namespace) -> dict[str, Any]:
     return unified
 
 
+def _sarif_result_severity(result: Mapping[str, Any]) -> str:
+    """Return canonical severity for a SARIF result."""
+    props = result.get("properties")
+    if isinstance(props, Mapping):
+        sev = normalize_severity(props.get("severity"))
+        if sev != "unknown":
+            return sev
+    level = _cell_str(result.get("level")).lower()
+    return _SARIF_LEVEL_SEVERITY.get(level, "unknown")
+
+
+def filter_sarif_document(
+    sarif: Mapping[str, Any],
+    *,
+    min_severity: str = "unknown",
+    exclude_packages: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Filter SARIF results in memory, pruning unused rules and remapping ruleIndex.
+
+    Empty runs are preserved intact with their `automationDetails.id` so GitHub
+    Code Scanning automatically closes previously open alerts for that category.
+    """
+    doc = copy.deepcopy(dict(sarif))
+    min_rank = SEVERITY_RANK.get(min_severity, 0)
+    excluded = {str(p).strip() for p in exclude_packages if str(p).strip()}
+
+    for run in doc.get("runs") or []:
+        if not isinstance(run, dict):
+            continue
+        kept_results: list[dict[str, Any]] = []
+        referenced_rule_ids: set[str] = set()
+        for result in run.get("results") or []:
+            if not isinstance(result, dict):
+                continue
+            props = result.get("properties")
+            pkg = _cell_str(props.get("package")) if isinstance(props, Mapping) else ""
+            if pkg and pkg in excluded:
+                continue
+            sev = _sarif_result_severity(result)
+            if SEVERITY_RANK.get(sev, 0) < min_rank:
+                continue
+            kept_results.append(result)
+            rule_id = _cell_str(result.get("ruleId"))
+            if rule_id:
+                referenced_rule_ids.add(rule_id)
+
+        tool = run.get("tool")
+        driver = tool.get("driver") if isinstance(tool, dict) else None
+        if isinstance(driver, dict) and isinstance(driver.get("rules"), list):
+            new_rules = [
+                rule
+                for rule in driver["rules"]
+                if isinstance(rule, dict)
+                and _cell_str(rule.get("id")) in referenced_rule_ids
+            ]
+            driver["rules"] = new_rules
+            new_index = {
+                _cell_str(rule.get("id")): idx for idx, rule in enumerate(new_rules)
+            }
+            for result in kept_results:
+                rule_id = _cell_str(result.get("ruleId"))
+                if rule_id in new_index:
+                    result["ruleIndex"] = new_index[rule_id]
+                else:
+                    result.pop("ruleIndex", None)
+
+        run["results"] = kept_results
+
+    return doc
+
+
+def encode_sarif_gzip(sarif: Mapping[str, Any]) -> bytes:
+    """Encode a SARIF mapping as deterministic compact gzip bytes."""
+    raw = json.dumps(sarif, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return gzip.compress(raw, mtime=0)
+
+
+def _run_category_id(run: Mapping[str, Any]) -> str:
+    auto = run.get("automationDetails")
+    if isinstance(auto, Mapping):
+        return _cell_str(auto.get("id"))
+    return ""
+
+
+def _make_sarif_envelope(
+    base: Mapping[str, Any], runs: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    return {
+        "$schema": base.get("$schema", SARIF_SCHEMA_URL),
+        "version": base.get("version", "2.1.0"),
+        "runs": list(runs),
+    }
+
+
+def prepare_sarif_batches(
+    sarif: Mapping[str, Any],
+    *,
+    max_runs: int = GITHUB_SARIF_MAX_RUNS,
+    max_gzip_bytes: int = GITHUB_SARIF_MAX_GZIP_BYTES,
+) -> list[tuple[dict[str, Any], bytes]]:
+    """Validate GitHub Code Scanning limits and partition runs into upload batches."""
+    raw_runs = sarif.get("runs")
+    if not isinstance(raw_runs, list) or not raw_runs:
+        raise CveError("SARIF document contains no runs to upload.")
+
+    runs = [copy.deepcopy(r) for r in raw_runs if isinstance(r, dict)]
+    if not runs:
+        raise CveError("SARIF document contains no valid run objects to upload.")
+
+    seen_categories: set[str] = set()
+    for idx, run in enumerate(runs, start=1):
+        category_id = _run_category_id(run)
+        if not category_id:
+            category_id = (
+                "nixfiles-cve/default/"
+                if len(runs) == 1
+                else f"nixfiles-cve/run-{idx}/"
+            )
+            run["automationDetails"] = {"id": category_id}
+        if category_id in seen_categories:
+            raise CveError(
+                f"Duplicate SARIF automationDetails.id '{category_id}' would collide "
+                "on GitHub Code Scanning."
+            )
+        seen_categories.add(category_id)
+
+        result_count = len(run.get("results") or [])
+        if result_count > GITHUB_SARIF_HARD_MAX_RESULTS:
+            raise CveError(
+                f"SARIF run '{category_id}' has {result_count} results, exceeding "
+                f"GitHub Code Scanning's hard limit of {GITHUB_SARIF_HARD_MAX_RESULTS}. "
+                "Filter with --min-severity or --exclude-package linux."
+            )
+        if result_count > GITHUB_SARIF_SOFT_MAX_RESULTS:
+            print(
+                f"Warning: SARIF run '{category_id}' has {result_count} results, "
+                f"exceeding GitHub Code Scanning's soft limit of "
+                f"{GITHUB_SARIF_SOFT_MAX_RESULTS} (only top severity results are kept).",
+                file=sys.stderr,
+            )
+
+    full_doc = _make_sarif_envelope(sarif, runs)
+    full_gz = encode_sarif_gzip(full_doc)
+    if len(runs) <= max_runs and len(full_gz) <= max_gzip_bytes:
+        return [(full_doc, full_gz)]
+
+    batches: list[tuple[dict[str, Any], bytes]] = []
+    current_runs: list[dict[str, Any]] = []
+    for run in runs:
+        single_doc = _make_sarif_envelope(sarif, [run])
+        single_gz = encode_sarif_gzip(single_doc)
+        if len(single_gz) > max_gzip_bytes:
+            category_id = _run_category_id(run)
+            raise CveError(
+                f"SARIF run '{category_id}' gzipped size ({len(single_gz)} bytes) "
+                f"exceeds upload limit ({max_gzip_bytes} bytes). "
+                "Filter with --min-severity or --exclude-package linux."
+            )
+        if current_runs:
+            candidate_runs = [*current_runs, run]
+            candidate_doc = _make_sarif_envelope(sarif, candidate_runs)
+            candidate_gz = encode_sarif_gzip(candidate_doc)
+            if len(candidate_runs) <= max_runs and len(candidate_gz) <= max_gzip_bytes:
+                current_runs = candidate_runs
+                continue
+            prev_doc = _make_sarif_envelope(sarif, current_runs)
+            batches.append((prev_doc, encode_sarif_gzip(prev_doc)))
+        current_runs = [run]
+
+    if current_runs:
+        final_doc = _make_sarif_envelope(sarif, current_runs)
+        batches.append((final_doc, encode_sarif_gzip(final_doc)))
+    return batches
+
+
+def parse_github_repo(url: str) -> str:
+    """Parse a GitHub remote URL or 'owner/repo' string into 'owner/repo'."""
+    text = url.strip()
+    if not text:
+        raise CveError("Empty GitHub repository URL.")
+    path = ""
+    for prefix in (
+        "https://github.com/",
+        "http://github.com/",
+        "ssh://git@github.com/",
+        "git@github.com:",
+    ):
+        if text.startswith(prefix):
+            path = text[len(prefix) :]
+            break
+    if not path:
+        if "://" in text or "@" in text:
+            raise CveError(f"Unsupported GitHub repository URL: {url}")
+        path = text
+    path = path.rstrip("/")
+    path = path.removesuffix(".git")
+    parts = path.split("/")
+    if len(parts) != 2 or not all(
+        part and _GITHUB_SEGMENT_RE.fullmatch(part) for part in parts
+    ):
+        raise CveError(
+            f"Invalid GitHub repository '{url}' (expected 'owner/repo' or GitHub URL)."
+        )
+    return f"{parts[0]}/{parts[1]}"
+
+
+def detect_github_repo(repo: Path) -> str:
+    """Resolve 'owner/repo' from the git 'origin' remote."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "remote", "get-url", "origin"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as err:
+        raise CveError(
+            f"Could not detect git 'origin' remote in {repo}. Pass --github-repo owner/repo."
+        ) from err
+    return parse_github_repo(proc.stdout.strip())
+
+
+def detect_git_ref(repo: Path) -> str:
+    """Return full git ref (e.g. refs/heads/main) or fail on detached HEAD."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "symbolic-ref", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as err:
+        raise CveError(
+            f"Could not determine current git ref in {repo} (detached HEAD?). "
+            "Pass --ref refs/heads/<branch> explicitly."
+        ) from err
+    ref = proc.stdout.strip()
+    if not ref.startswith("refs/"):
+        raise CveError(
+            f"Unexpected git ref '{ref}' in {repo}. Pass --ref refs/heads/<branch>."
+        )
+    return ref
+
+
+def _extract_github_error_message(body_bytes: bytes) -> str:
+    text = body_bytes.decode("utf-8", errors="replace").strip()
+    if not text:
+        return ""
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if isinstance(parsed, dict):
+        msg = _cell_str(parsed.get("message"))
+        errors = parsed.get("errors")
+        if isinstance(errors, list) and errors:
+            return f"{msg}: {errors}" if msg else str(errors)
+        return msg or text
+    return text
+
+
+def _retry_after_seconds(headers: Any, default_delay: float) -> float:
+    if headers is None:
+        return default_delay
+    raw = headers.get("Retry-After")
+    if raw is None:
+        return default_delay
+    try:
+        val = float(str(raw).strip())
+        return max(0.0, min(val, 60.0))
+    except ValueError:
+        return default_delay
+
+
+def _github_request_json(
+    url: str,
+    *,
+    token: str,
+    method: str = "GET",
+    payload: Mapping[str, Any] | None = None,
+    max_attempts: int = 3,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[int, dict[str, Any]]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": GITHUB_API_VERSION,
+        "User-Agent": "nixfiles-cve-upload",
+    }
+    data: bytes | None = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    last_err: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                status = int(getattr(resp, "status", resp.getcode()))
+                raw_body = resp.read().decode("utf-8", errors="replace").strip()
+                if not raw_body:
+                    return status, {}
+                parsed = json.loads(raw_body)
+                return status, parsed if isinstance(parsed, dict) else {"data": parsed}
+        except urllib.error.HTTPError as err:
+            body_bytes = err.read() if hasattr(err, "read") else b""
+            detail = _extract_github_error_message(body_bytes)
+            if err.code in _TRANSIENT_HTTP_CODES and attempt < max_attempts:
+                delay = _retry_after_seconds(err.headers, float(2**attempt))
+                sleep_fn(delay)
+                last_err = err
+                continue
+            if err.code == 401:
+                raise CveError(
+                    "GitHub API returned 401 Unauthorized (token expired or revoked). "
+                    "Rotate it with `ragenix -e secrets/encrypted/cve-github-token.age` "
+                    f"and run `nh os switch .`. Details: {detail}"
+                ) from err
+            if err.code == 403:
+                raise CveError(
+                    "GitHub API returned 403 Forbidden. Ensure the fine-grained PAT "
+                    "has repository access to the target repo and 'Code scanning alerts: "
+                    f"Read and write' (security_events: write). Details: {detail}"
+                ) from err
+            if err.code == 404:
+                raise CveError(
+                    "GitHub API returned 404 Not Found. Check that the repository exists, "
+                    "Code Scanning is enabled, and the token grants access to it. "
+                    f"Details: {detail}"
+                ) from err
+            raise CveError(
+                f"GitHub API request {method} {url} failed with HTTP {err.code}: {detail}"
+            ) from err
+        except (urllib.error.URLError, TimeoutError, OSError) as err:
+            last_err = err
+            if attempt < max_attempts:
+                sleep_fn(float(2**attempt))
+                continue
+            raise CveError(
+                f"GitHub API request {method} {url} failed after {max_attempts} attempts: {err}"
+            ) from err
+
+    raise CveError(f"GitHub API request {method} {url} failed: {last_err}")
+
+
+def upload_sarif_batch(
+    *,
+    api_base: str,
+    github_repo: str,
+    commit_sha: str,
+    ref: str,
+    started_at: str,
+    gz_payload: bytes,
+    token: str,
+    wait: bool = True,
+    wait_timeout: int = DEFAULT_UPLOAD_WAIT_TIMEOUT,
+    tool_name: str = "vulnxscan",
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Upload one gzipped SARIF batch and optionally poll until processing completes."""
+    base = api_base.rstrip("/")
+    upload_url = f"{base}/repos/{github_repo}/code-scanning/sarifs"
+    body = {
+        "commit_sha": commit_sha,
+        "ref": ref,
+        "sarif": base64.b64encode(gz_payload).decode("ascii"),
+        "started_at": started_at,
+        "tool_name": tool_name,
+        "validate": True,
+    }
+    _, resp = _github_request_json(
+        upload_url,
+        token=token,
+        method="POST",
+        payload=body,
+        sleep_fn=sleep_fn,
+    )
+    sarif_id = _cell_str(resp.get("id"))
+    status_url = _cell_str(resp.get("url"))
+    if not status_url and sarif_id:
+        status_url = f"{base}/repos/{github_repo}/code-scanning/sarifs/{sarif_id}"
+    if not wait or not status_url:
+        return {
+            "id": sarif_id,
+            "url": status_url,
+            "processing_status": "pending",
+        }
+
+    deadline = time.monotonic() + max(1, wait_timeout)
+    intervals = (2.0, 3.0, 5.0)
+    poll_idx = 0
+    while True:
+        sleep_fn(intervals[min(poll_idx, len(intervals) - 1)])
+        poll_idx += 1
+        _, status_resp = _github_request_json(
+            status_url,
+            token=token,
+            method="GET",
+            sleep_fn=sleep_fn,
+        )
+        proc_status = _cell_str(status_resp.get("processing_status")).lower()
+        if proc_status == "complete":
+            result = dict(status_resp)
+            result.setdefault("id", sarif_id)
+            result.setdefault("url", status_url)
+            return result
+        if proc_status == "failed":
+            errors = status_resp.get("errors") or []
+            raise CveError(
+                f"GitHub Code Scanning failed to process SARIF '{sarif_id}': "
+                f"{'; '.join(str(e) for e in errors) if errors else status_resp}"
+            )
+        if time.monotonic() >= deadline:
+            raise CveError(
+                f"Timed out after {wait_timeout}s waiting for GitHub Code Scanning "
+                f"to process SARIF '{sarif_id}' ({status_url})."
+            )
+
+
+def run_upload_phase(args: argparse.Namespace) -> dict[str, Any]:
+    """Filter, batch, validate, and upload vulns.sarif to GitHub Code Scanning."""
+    repo = detect_repo_root(args.repo)
+    out_dir = (args.out or (repo / DEFAULT_OUT_REL)).resolve()
+    sarif_path = (args.sarif_file or (out_dir / "vulns.sarif")).resolve()
+    if not sarif_path.is_file():
+        raise CveError(
+            f"SARIF file not found: {sarif_path} (run `cve-scan --sarif` first)."
+        )
+
+    findings_meta: dict[str, Any] = {}
+    findings_path = out_dir / "findings.json"
+    if findings_path.is_file():
+        try:
+            loaded = json.loads(findings_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                findings_meta = loaded
+        except (OSError, json.JSONDecodeError) as err:
+            raise CveError(f"Failed to read {findings_path}: {err}") from err
+
+    if findings_meta.get("git_dirty") is True and not args.allow_dirty:
+        raise CveError(
+            f"Refusing to upload SARIF generated from a dirty git worktree "
+            f"({findings_path}). Commit your changes first or pass --allow-dirty."
+        )
+
+    github_repo = (
+        parse_github_repo(args.github_repo)
+        if args.github_repo
+        else detect_github_repo(repo)
+    )
+    commit_sha = (
+        _cell_str(args.commit_sha)
+        or _cell_str(findings_meta.get("git_rev"))
+        or get_git_info(repo)[0]
+    )
+    if not _COMMIT_SHA_RE.fullmatch(commit_sha):
+        raise CveError(
+            f"Invalid or missing commit SHA '{commit_sha}' (expected 40 hex chars). "
+            "Pass --commit-sha <sha>."
+        )
+    ref = _cell_str(args.ref) or detect_git_ref(repo)
+    if not ref.startswith("refs/"):
+        raise CveError(
+            f"Invalid git ref '{ref}' (expected full ref like 'refs/heads/main')."
+        )
+    started_at = _cell_str(findings_meta.get("generated_at")) or _utc_now_iso()
+
+    try:
+        raw_sarif = json.loads(sarif_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as err:
+        raise CveError(f"Failed to parse SARIF file {sarif_path}: {err}") from err
+    if not isinstance(raw_sarif, dict):
+        raise CveError(f"SARIF file {sarif_path} must contain a JSON object.")
+
+    filtered = filter_sarif_document(
+        raw_sarif,
+        min_severity=args.min_severity,
+        exclude_packages=args.exclude_package,
+    )
+    batches = prepare_sarif_batches(filtered)
+
+    categories: list[dict[str, Any]] = []
+    for batch_idx, (batch_doc, gz_bytes) in enumerate(batches, start=1):
+        for run in batch_doc.get("runs") or []:
+            categories.append(
+                {
+                    "batch": batch_idx,
+                    "category": _run_category_id(run),
+                    "results": len(run.get("results") or []),
+                }
+            )
+    total_results = sum(item["results"] for item in categories)
+    total_gzip_bytes = sum(len(gz) for _, gz in batches)
+
+    print(
+        f"Prepared {len(batches)} SARIF upload batch(es) for {github_repo} "
+        f"({ref} @ {commit_sha[:12]}): {total_results} alert(s), "
+        f"{total_gzip_bytes} bytes gzipped."
+    )
+    for item in categories:
+        print(
+            f"  - batch {item['batch']}: {item['category']} "
+            f"({item['results']} alert(s))"
+        )
+
+    summary: dict[str, Any] = {
+        "github_repo": github_repo,
+        "ref": ref,
+        "commit_sha": commit_sha,
+        "started_at": started_at,
+        "sarif_file": str(sarif_path),
+        "batches": len(batches),
+        "total_results": total_results,
+        "total_gzip_bytes": total_gzip_bytes,
+        "categories": categories,
+        "uploads": [],
+    }
+
+    if args.dry_run:
+        print("Dry run complete; skipping GitHub Code Scanning upload.")
+        return summary
+
+    token = resolve_github_token(os.environ)
+    if not token:
+        sys.stderr.write(UPLOAD_TOKEN_HELP)
+        raise CveError("Missing GH_TOKEN for GitHub Code Scanning upload.")
+
+    for batch_idx, (_, gz_bytes) in enumerate(batches, start=1):
+        res = upload_sarif_batch(
+            api_base=GITHUB_API_BASE,
+            github_repo=github_repo,
+            commit_sha=commit_sha,
+            ref=ref,
+            started_at=started_at,
+            gz_payload=gz_bytes,
+            token=token,
+            wait=not args.no_wait,
+            wait_timeout=args.wait_timeout,
+        )
+        summary["uploads"].append(res)
+        analyses_url = _cell_str(res.get("analyses_url"))
+        extra = f" ({analyses_url})" if analyses_url else ""
+        print(
+            f"Uploaded batch {batch_idx}/{len(batches)}: "
+            f"sarif_id={res.get('id', '')} "
+            f"processing_status={res.get('processing_status', 'unknown')}{extra}"
+        )
+
+    return summary
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Discover, scan, and report CVE vulnerabilities across nixfiles "
+            "Discover, scan, report, and upload CVE vulnerabilities across nixfiles "
             "and flakes/*/ using tiiuae/flakevuln."
         )
     )
     parser.add_argument(
         "mode",
         nargs="?",
-        choices=("scan", "report", "run"),
+        choices=("scan", "report", "run", "upload"),
         help="Execution mode (defaults based on invoked binary name).",
     )
     parser.add_argument(
@@ -1863,6 +2620,53 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit 2 if unwhitelisted active findings are fixed by lock update.",
     )
     parser.add_argument(
+        "--sarif-file",
+        type=Path,
+        help="SARIF file to upload (default: <out>/vulns.sarif).",
+    )
+    parser.add_argument(
+        "--github-repo",
+        help="Target GitHub repository in owner/repo format (default: origin remote).",
+    )
+    parser.add_argument(
+        "--ref",
+        help="Full git ref for GitHub upload (default: current symbolic HEAD ref).",
+    )
+    parser.add_argument(
+        "--commit-sha",
+        help="40-character commit SHA for GitHub upload (default: findings.json git_rev).",
+    )
+    parser.add_argument(
+        "--exclude-package",
+        action="append",
+        default=[],
+        help="Repeatable package name to exclude during GitHub SARIF upload.",
+    )
+    parser.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="Allow uploading a SARIF report generated from a dirty git worktree.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate, filter, and batch SARIF without uploading or requiring GH_TOKEN.",
+    )
+    parser.add_argument(
+        "--no-wait",
+        action="store_true",
+        help="Do not poll GitHub Code Scanning until SARIF processing completes.",
+    )
+    parser.add_argument(
+        "--wait-timeout",
+        type=int,
+        default=DEFAULT_UPLOAD_WAIT_TIMEOUT,
+        help=(
+            "Seconds to wait for GitHub SARIF processing completion "
+            f"(default: {DEFAULT_UPLOAD_WAIT_TIMEOUT})."
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         type=int,
         default=1,
@@ -1877,6 +2681,8 @@ def infer_default_mode(argv0: str) -> str:
         return "scan"
     if base.endswith("cve-report"):
         return "report"
+    if base.endswith("cve-upload"):
+        return "upload"
     return "run"
 
 
@@ -1886,6 +2692,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode = args.mode or infer_default_mode(sys.argv[0])
 
     try:
+        if mode == "upload":
+            run_upload_phase(args)
+            return 0
         if mode == "report":
             unified = run_report_phase(args)
         elif mode == "scan":
