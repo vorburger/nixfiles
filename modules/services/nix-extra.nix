@@ -107,6 +107,14 @@ in
               exit 1
             fi
 
+            ${lib.optionalString (lib.versionAtLeast config.nix.package.version "2.95") ''
+              case "''${NIX_CONFIG:-}" in
+                *abort-on-warn*) ;;
+                "") export NIX_CONFIG="abort-on-warn = true" ;;
+                *) export NIX_CONFIG="''${NIX_CONFIG}"$'\n'"abort-on-warn = true" ;;
+              esac
+            ''}
+
             exec ${pkgs.nh}/bin/nh os switch --diff always --ask "$FLAKE_DIR" "$@"
           '')
         ];

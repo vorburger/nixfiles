@@ -14,6 +14,13 @@
           pkgs.lix
           inputs.nix-fast-build.packages.${system}.nix-fast-build
         ];
+        devshell.startup.nix-config.text = ''
+          case "''${NIX_CONFIG:-}" in
+            *abort-on-warn*) ;;
+            "") export NIX_CONFIG="abort-on-warn = true" ;;
+            *) export NIX_CONFIG="''${NIX_CONFIG}"$'\n'"abort-on-warn = true" ;;
+          esac
+        '';
       };
     };
 }

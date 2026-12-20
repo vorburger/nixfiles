@@ -81,7 +81,7 @@ Running `sudo nixos-rebuild switch --flake .` hits this especially hard because 
 
 **Do not** enable `accept-flake-config = true` globally in `/etc/nix/nix.conf` / `nix.settings` — Lix warns that doing so may allow any untrusted flake to gain root.
 
-**Fix:** Keep `nixConfig` in `flake.nix` (via `modules/tools/flake-file.nix`) minimal (only settings that genuinely belong per-flake, like `abort-on-warn = true`), and always run `nh os switch .` (or `nos` / `nixos-rebuild --sudo`) instead of `sudo nixos-rebuild`.
+**Fix:** Avoid `nixConfig` in `flake.nix` altogether — keep `accept-flake-config = false` in `~/.config/nix/nix.conf` and enforce `abort-on-warn = true` via `NIX_CONFIG` in `devshells.default` (`modules/tools/nix-fast-build.nix`), `nos` (`modules/services/nix-extra.nix`, on Lix ≥ 2.95), and CI (`.github/workflows/nixbuild.yaml`). Always run `nh os switch .` (or `nos` / `nixos-rebuild --sudo`) instead of `sudo nixos-rebuild`.
 
 ### Hash mismatch in fixed-output derivation
 

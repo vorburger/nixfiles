@@ -13,9 +13,6 @@
       nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.05";
       import-tree.url = "github:vic/import-tree";
     };
-    nixConfig = {
-      abort-on-warn = true;
-    };
     description = "Nix files of https://www.vorburger.ch";
   };
 }

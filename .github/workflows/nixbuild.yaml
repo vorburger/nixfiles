@@ -17,5 +17,8 @@ concurrency:
 jobs:
   checks:
     uses: nixbuild/nixbuild-action/.github/workflows/ci-workflow.yml@ccd11ee76c26c018e8470835dc2e286a5a024a14 # v27
+    with:
+      nix_conf: |
+        abort-on-warn = true
     secrets:
       nixbuild_token: ${{ secrets.nixbuild_token }}

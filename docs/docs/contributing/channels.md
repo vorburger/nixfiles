@@ -21,8 +21,11 @@ production system.
 
 `home-manager` has its own version string (e.g. `26.05`, `26.11`) that it checks
 against the `system.nixos.release` of the host. If they mismatch, it emits a
-**warning** — which with `abort-on-warn = true` in `nixConfig` becomes a **hard
-error** that blocks `nix flake check`.
+**warning** — which with `abort-on-warn = true` (enforced via `NIX_CONFIG` in
+`devshells.default` (`modules/tools/nix-fast-build.nix`), `nos`
+(`modules/services/nix-extra.nix`, on Lix ≥ 2.95), and CI
+(`.github/workflows/nixbuild.yaml`)) becomes a **hard error** that blocks
+`nix flake check`.
 
 The trap: home-manager's _master_ branch bumps its version string ahead of the
 current NixOS release cycle. For example, right after NixOS `26.05` was released,
