@@ -163,7 +163,7 @@ in
                     topic = cfg.ntfyTopic;
                     priority = ''status == "firing" ? (labels.severity == "critical" ? "urgent" : "high") : "default"'';
                     templates.headers = {
-                      X-Click = ''{{ with index .Annotations "__dashboardUid__" }}https://${cfg.hostName}/d/{{ . }}{{ else }}https://${cfg.hostName}/d/home{{ end }}'';
+                      X-Click = ''{{ with index .Annotations "__dashboardUid__" }}https://${cfg.hostName}/d/{{ . }}{{ else }}https://${cfg.hostName}/d/alerts{{ end }}'';
                       X-Sequence-ID = "{{ .Fingerprint }}-{{ .StartsAt.Unix }}";
                     };
                   };
@@ -416,7 +416,7 @@ in
               (.ntfy.notification | has("headers") | not)
               and (.ntfy.notification.templates.title | type == "string" and length > 0)
               and (.ntfy.notification.templates.description | type == "string" and length > 0)
-              and (.ntfy.notification.templates.headers["X-Click"] == "{{ with index .Annotations \"__dashboardUid__\" }}https://grafana.home.vorburger.ch/d/{{ . }}{{ else }}https://grafana.home.vorburger.ch/d/home{{ end }}")
+              and (.ntfy.notification.templates.headers["X-Click"] == "{{ with index .Annotations \"__dashboardUid__\" }}https://grafana.home.vorburger.ch/d/{{ . }}{{ else }}https://grafana.home.vorburger.ch/d/alerts{{ end }}")
               and (.ntfy.notification.templates.headers["X-Sequence-ID"] == "{{ .Fingerprint }}-{{ .StartsAt.Unix }}")
             ' ${titanAlertmanagerNtfySettings} >/dev/null
             echo "OK: promtool check/test rules, amtool check-config, and alertmanager-ntfy settings passed" > $out
@@ -558,13 +558,13 @@ in
                 local dash_count
                 dash_count="$(echo "$dash_json" | jq 'length')"
                 echo "Dashboard count: $dash_count"
-                if [ "$dash_count" -lt 10 ]; then
-                  echo "Expected at least 10 dashboards, got: $dash_count" >&2
+                if [ "$dash_count" -lt 11 ]; then
+                  echo "Expected at least 11 dashboards, got: $dash_count" >&2
                   echo "$dash_json" >&2
                   exit 1
                 fi
 
-                for uid in home systemd processes hardware zfs wireguard cve prometheus; do
+                for uid in home alerts systemd processes hardware zfs wireguard cve prometheus; do
                   if ! echo "$dash_json" | jq -e --arg uid "$uid" 'any(.[]; .uid == $uid)' >/dev/null; then
                     echo "Missing expected dashboard UID: $uid" >&2
                     echo "$dash_json" >&2
@@ -575,44 +575,120 @@ in
                 local home_json
                 home_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/home")"
                 if ! echo "$home_json" | jq -e '
-                  .dashboard.links | any(.[]; .url == "https://ntfy.home.vorburger.ch/alerts" and .targetBlank == true)
+                  (.dashboard.links[0].url == "/d/home")
+                  and (.dashboard.links[1].url == "/d/alerts")
+                  and (.dashboard.links[2].url == "/d/systemd")
+                  and (.dashboard.links | any(.[]; (.url // "") | contains("ntfy.home.vorburger.ch")) | not)
                 ' >/dev/null; then
-                  echo "Missing expected ntfy top-bar link on home dashboard" >&2
+                  echo "Unexpected top-bar links on home dashboard (expected Home, Alerts, Systemd and no ntfy)" >&2
                   echo "$home_json" >&2
                   exit 1
                 fi
                 if ! echo "$home_json" | jq -e '
-                  .dashboard.links | any(.[]; .url == "/d/systemd")
+                  .dashboard.panels[] | select(.id == 3) | .links |
+                  (length == 1 and .[0].url == "/d/alerts" and (.[0].targetBlank // false | not))
                 ' >/dev/null; then
-                  echo "Missing expected Systemd top-bar link on home dashboard" >&2
+                  echo "Missing expected single /d/alerts link on home Firing Alerts panel id=3" >&2
                   echo "$home_json" >&2
                   exit 1
                 fi
-                for panel_id in 3 9; do
-                  if ! echo "$home_json" | jq -e --argjson id "$panel_id" '
-                    .dashboard.panels[] | select(.id == $id) | .links |
-                    (length == 1 and .[0].url == "https://ntfy.home.vorburger.ch/alerts" and .[0].targetBlank == true)
-                  ' >/dev/null; then
-                    echo "Missing expected single ntfy Firing Alerts link on panel id=$panel_id" >&2
-                    echo "$home_json" >&2
-                    exit 1
-                  fi
-                done
                 if ! echo "$home_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 9) |
+                  (.dashboard.panels | any(.[]; .type == "alertlist" or .id == 9) | not)
+                ' >/dev/null; then
+                  echo "Home dashboard should not contain an alertlist panel or panel id=9" >&2
+                  echo "$home_json" >&2
+                  exit 1
+                fi
+                if ! echo "$home_json" | jq -e '
+                  .dashboard.panels[] | select(.id == 10) | .gridPos.y == 5
+                ' >/dev/null; then
+                  echo "Expected Compute & Network row id=10 on home dashboard at y=5" >&2
+                  echo "$home_json" >&2
+                  exit 1
+                fi
+
+                local alerts_json
+                alerts_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/alerts")"
+                if ! echo "$alerts_json" | jq -e '
+                  (.dashboard.time.from == "now-21d")
+                  and (.dashboard.links | any(.[]; (.url // "") | contains("ntfy.home.vorburger.ch")) | not)
+                ' >/dev/null; then
+                  echo "Unexpected time.from or top-bar links on alerts dashboard" >&2
+                  echo "$alerts_json" >&2
+                  exit 1
+                fi
+                if ! echo "$alerts_json" | jq -e '
+                  .dashboard.panels[] | select(.id == 6) | .links |
+                  any(.[]; .url == "https://ntfy.home.vorburger.ch/alerts" and .targetBlank == true)
+                ' >/dev/null; then
+                  echo "Missing expected ntfy link on alerts Notifications Sent panel id=6" >&2
+                  echo "$alerts_json" >&2
+                  exit 1
+                fi
+                if ! echo "$alerts_json" | jq -e '
+                  .dashboard.panels[] | select(.id == 11) |
                   (.type == "alertlist"
+                    and .gridPos.h == 12
                     and .options.datasource == "Prometheus"
                     and .options.showInstances == true
                     and .options.stateFilter.firing == true
-                    and .options.stateFilter.pending == true)
+                    and .options.stateFilter.pending == true
+                    and (.links | any(.[]; .url == "https://ntfy.home.vorburger.ch/alerts" and .targetBlank == true)))
                 ' >/dev/null; then
-                  echo "Panel id=9 on home dashboard is not configured as expected alertlist" >&2
-                  echo "$home_json" >&2
+                  echo "Panel id=11 on alerts dashboard is not configured as expected tall alertlist with ntfy link" >&2
+                  echo "$alerts_json" >&2
+                  exit 1
+                fi
+                if ! echo "$alerts_json" | jq -e '
+                  .dashboard.panels[] | select(.id == 22) |
+                  (.type == "timeseries"
+                    and .gridPos.y == 18
+                    and .fieldConfig.defaults.custom.spanNulls == false
+                    and .fieldConfig.defaults.custom.lineInterpolation == "stepAfter")
+                ' >/dev/null; then
+                  echo "Panel id=22 on alerts dashboard is not configured as expected stepped timeseries at y=18" >&2
+                  echo "$alerts_json" >&2
+                  exit 1
+                fi
+                if ! echo "$alerts_json" | jq -e '
+                  .dashboard.panels[] | select(.id == 23) |
+                  (.type == "timeseries"
+                    and .gridPos.y == 18
+                    and .fieldConfig.defaults.custom.drawStyle == "bars")
+                ' >/dev/null; then
+                  echo "Panel id=23 on alerts dashboard is not configured as expected bars timeseries at y=18" >&2
+                  echo "$alerts_json" >&2
+                  exit 1
+                fi
+                if ! echo "$alerts_json" | jq -e '
+                  .dashboard.panels[] | select(.id == 31) |
+                  (.type == "table" and .gridPos.y == 27)
+                ' >/dev/null; then
+                  echo "Panel id=31 on alerts dashboard is not configured as expected table at y=27" >&2
+                  echo "$alerts_json" >&2
+                  exit 1
+                fi
+                if ! echo "$alerts_json" | jq -e '
+                  .dashboard.panels[] | select(.id == 21) |
+                  (.type == "state-timeline"
+                    and .gridPos.y == 38
+                    and .fieldConfig.defaults.custom.spanNulls == false
+                    and ((.transformations | map(select(.id == "renameByRegex")) | length) == 3))
+                ' >/dev/null; then
+                  echo "Panel id=21 on alerts dashboard is not configured as expected state-timeline at y=38 with renameByRegex transformations" >&2
+                  echo "$alerts_json" >&2
                   exit 1
                 fi
 
                 local systemd_json
                 systemd_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/systemd")"
+                if ! echo "$systemd_json" | jq -e '
+                  (.dashboard.links | any(.[]; (.url // "") | contains("ntfy.home.vorburger.ch")) | not)
+                ' >/dev/null; then
+                  echo "Unexpected ntfy link in top bar on systemd dashboard" >&2
+                  echo "$systemd_json" >&2
+                  exit 1
+                fi
                 if ! echo "$systemd_json" | jq -e '
                   .dashboard.panels[] | select(.id == 5) | .title == "Failed Systemd Units"
                 ' >/dev/null; then

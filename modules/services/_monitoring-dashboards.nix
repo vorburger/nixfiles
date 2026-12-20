@@ -36,6 +36,12 @@ let
       icon = "dashboard";
     }
     {
+      title = "Alerts";
+      type = "link";
+      url = "/d/alerts";
+      icon = "bolt";
+    }
+    {
       title = "Systemd";
       type = "link";
       url = "/d/systemd";
@@ -77,28 +83,28 @@ let
       url = "/d/prometheus";
       icon = "database";
     }
-  ]
-  ++ lib.optional (ntfyUrl != null) {
-    title = "ntfy";
-    type = "link";
+  ];
+
+  alertsDashboardLinks = [
+    {
+      title = "Alerts";
+      url = "/d/alerts";
+    }
+  ];
+
+  ntfyPanelLinks = lib.optional (ntfyUrl != null) {
+    title = "ntfy Alerts";
     url = ntfyUrl;
-    icon = "external link";
     targetBlank = true;
   };
 
-  firingAlertsLinks =
+  notificationsStatLinks =
     if ntfyUrl != null then
-      [
-        {
-          title = "ntfy Alerts";
-          url = ntfyUrl;
-          targetBlank = true;
-        }
-      ]
+      ntfyPanelLinks
     else
       [
         {
-          title = "Alerting & Silences";
+          title = "Alerting Rules & Silences";
           url = "/alerting/list";
         }
       ];
@@ -110,6 +116,7 @@ let
       panels,
       templating ? [ instanceVar ],
       tags ? [ "infrastructure" ],
+      timeFrom ? "now-6h",
     }:
     pkgs.writeText "${uid}.json" (
       builtins.toJSON {
@@ -125,7 +132,7 @@ let
         refresh = "30s";
         timezone = "browser";
         time = {
-          from = "now-6h";
+          from = timeFrom;
           to = "now";
         };
         graphTooltip = 1;
@@ -257,8 +264,13 @@ let
       min ? null,
       max ? null,
       stacking ? "none",
+      drawStyle ? "line",
+      lineInterpolation ? "linear",
+      spanNulls ? true,
+      decimals ? null,
       fillOpacity ? 15,
       legendDisplayMode ? "list",
+      overrides ? [ ],
     }:
     {
       inherit id title targets;
@@ -277,12 +289,14 @@ let
           inherit unit;
           color.mode = "palette-classic";
           custom = {
-            drawStyle = "line";
-            lineInterpolation = "linear";
+            inherit
+              drawStyle
+              lineInterpolation
+              fillOpacity
+              spanNulls
+              ;
             lineWidth = 2;
-            inherit fillOpacity;
             showPoints = "never";
-            spanNulls = true;
             stacking = {
               mode = stacking;
               group = "A";
@@ -290,8 +304,9 @@ let
           };
         }
         // (if min != null then { inherit min; } else { })
-        // (if max != null then { inherit max; } else { });
-        overrides = [ ];
+        // (if max != null then { inherit max; } else { })
+        // (if decimals != null then { inherit decimals; } else { });
+        inherit overrides;
       };
       options = {
         legend = {
@@ -319,6 +334,7 @@ let
       transformations ? [ ],
       overrides ? [ ],
       links ? [ ],
+      sortBy ? [ ],
     }:
     {
       inherit
@@ -353,7 +369,8 @@ let
         showHeader = true;
         cellHeight = "sm";
         footer.show = false;
-      };
+      }
+      // lib.optionalAttrs (sortBy != [ ]) { inherit sortBy; };
     };
 
   mkBarGauge =
@@ -473,6 +490,78 @@ let
       };
     };
 
+  mkStateTimeline =
+    {
+      id,
+      title,
+      targets,
+      x,
+      y,
+      w ? 24,
+      h ? 10,
+      noValue ? "No data",
+      mappings ? [ ],
+      thresholds ? [
+        {
+          color = "green";
+          value = null;
+        }
+      ],
+      transformations ? [ ],
+      links ? [ ],
+    }:
+    {
+      inherit
+        id
+        title
+        targets
+        transformations
+        links
+        ;
+      type = "state-timeline";
+      datasource = ds;
+      gridPos = {
+        inherit
+          x
+          y
+          w
+          h
+          ;
+      };
+      fieldConfig = {
+        defaults = {
+          inherit noValue mappings;
+          color.mode = "thresholds";
+          custom = {
+            fillOpacity = 85;
+            lineWidth = 0;
+            spanNulls = false;
+            insertNulls = false;
+          };
+          thresholds = {
+            mode = "absolute";
+            steps = thresholds;
+          };
+        };
+        overrides = [ ];
+      };
+      options = {
+        mergeValues = true;
+        showValue = "auto";
+        alignValue = "left";
+        rowHeight = 0.85;
+        legend = {
+          showLegend = true;
+          displayMode = "list";
+          placement = "bottom";
+        };
+        tooltip = {
+          mode = "single";
+          sort = "none";
+        };
+      };
+    };
+
   zfsHealthMappings = [
     {
       type = "value";
@@ -541,6 +630,65 @@ let
     }
   ];
 
+  alertTimelineMappings = [
+    {
+      type = "value";
+      options = {
+        "1" = {
+          text = "Pending";
+          color = "orange";
+          index = 0;
+        };
+        "2" = {
+          text = "Firing";
+          color = "red";
+          index = 1;
+        };
+      };
+    }
+  ];
+
+  alertStateMappings = [
+    {
+      type = "value";
+      options = {
+        "0" = {
+          text = "RESOLVED";
+          color = "green";
+          index = 0;
+        };
+        "1" = {
+          text = "PENDING";
+          color = "orange";
+          index = 1;
+        };
+        "2" = {
+          text = "FIRING";
+          color = "red";
+          index = 2;
+        };
+      };
+    }
+  ];
+
+  alertSeverityMappings = [
+    {
+      type = "value";
+      options = {
+        critical = {
+          text = "critical";
+          color = "red";
+          index = 0;
+        };
+        warning = {
+          text = "warning";
+          color = "orange";
+          index = 1;
+        };
+      };
+    }
+  ];
+
   fieldOverride = name: props: {
     matcher = {
       id = "byName";
@@ -577,7 +725,7 @@ in
             value = 1;
           }
         ];
-        links = firingAlertsLinks;
+        links = alertsDashboardLinks;
       })
       (mkStat {
         id = 4;
@@ -713,25 +861,16 @@ in
           }
         ];
       })
-      (mkAlertList {
-        id = 9;
-        title = "Active Alerts";
-        x = 0;
-        y = 5;
-        w = 24;
-        h = 6;
-        links = firingAlertsLinks;
-      })
       (mkRow {
         id = 10;
         title = "Compute & Network";
-        y = 11;
+        y = 5;
       })
       (mkTimeseries {
         id = 11;
         title = "CPU Usage";
         x = 0;
-        y = 12;
+        y = 6;
         w = 8;
         h = 8;
         unit = "percent";
@@ -766,7 +905,7 @@ in
         id = 12;
         title = "Memory Usage";
         x = 8;
-        y = 12;
+        y = 6;
         w = 8;
         h = 8;
         unit = "bytes";
@@ -804,7 +943,7 @@ in
         id = 13;
         title = "Network Traffic";
         x = 16;
-        y = 12;
+        y = 6;
         w = 8;
         h = 8;
         unit = "bps";
@@ -825,13 +964,13 @@ in
       (mkRow {
         id = 14;
         title = "Storage Overview";
-        y = 20;
+        y = 14;
       })
       (mkTimeseries {
         id = 15;
         title = "Disk Throughput (HDD vs SSD)";
         x = 0;
-        y = 21;
+        y = 15;
         w = 8;
         h = 8;
         unit = "Bps";
@@ -852,7 +991,7 @@ in
         id = 16;
         title = "Disk IOPS (HDD vs SSD)";
         x = 8;
-        y = 21;
+        y = 15;
         w = 8;
         h = 8;
         unit = "iops";
@@ -873,7 +1012,7 @@ in
         id = 17;
         title = "Disk Space Used (Real Storage)";
         x = 16;
-        y = 21;
+        y = 15;
         w = 8;
         h = 8;
         targets = [
@@ -889,6 +1028,418 @@ in
             legendFormat = "zfs:{{pool}}";
             instant = true;
           })
+        ];
+      })
+    ];
+  };
+
+  "alerts.json" = mkDashboard {
+    uid = "alerts";
+    title = "Alerts";
+    templating = [ ];
+    tags = [
+      "infrastructure"
+      "alerts"
+    ];
+    timeFrom = "now-21d";
+    panels = [
+      (mkStat {
+        id = 1;
+        title = "Firing Alerts";
+        expr = ''count(ALERTS{alertstate="firing"}) or vector(0)'';
+        x = 0;
+        y = 0;
+        w = 4;
+        h = 4;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "red";
+            value = 1;
+          }
+        ];
+      })
+      (mkStat {
+        id = 2;
+        title = "Critical Firing";
+        expr = ''count(ALERTS{alertstate="firing",severity="critical"}) or vector(0)'';
+        x = 4;
+        y = 0;
+        w = 4;
+        h = 4;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "red";
+            value = 1;
+          }
+        ];
+      })
+      (mkStat {
+        id = 3;
+        title = "Warning Firing";
+        expr = ''count(ALERTS{alertstate="firing",severity="warning"}) or vector(0)'';
+        x = 8;
+        y = 0;
+        w = 4;
+        h = 4;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 1;
+          }
+        ];
+      })
+      (mkStat {
+        id = 4;
+        title = "Pending Alerts";
+        expr = ''count(ALERTS{alertstate="pending"}) or vector(0)'';
+        x = 12;
+        y = 0;
+        w = 4;
+        h = 4;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 1;
+          }
+        ];
+      })
+      (mkStat {
+        id = 5;
+        title = "Active Silences";
+        expr = ''alertmanager_silences{state="active"} or vector(0)'';
+        x = 16;
+        y = 0;
+        w = 4;
+        h = 4;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "blue";
+            value = 1;
+          }
+        ];
+        links = [
+          {
+            title = "Manage Silences";
+            url = "/alerting/silences";
+          }
+        ];
+      })
+      (mkStat {
+        id = 6;
+        title = "Notifications Sent (24h)";
+        expr = ''round(sum(increase(alertmanager_notifications_total{integration="webhook"}[24h]))) or vector(0)'';
+        x = 20;
+        y = 0;
+        w = 4;
+        h = 4;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "blue";
+            value = 1;
+          }
+        ];
+        links = notificationsStatLinks;
+      })
+      (mkRow {
+        id = 10;
+        title = "Active & Pending Alerts";
+        y = 4;
+      })
+      (mkAlertList {
+        id = 11;
+        title = "Active Alerts";
+        x = 0;
+        y = 5;
+        w = 24;
+        h = 12;
+        maxItems = 50;
+        showInstances = true;
+        datasource = "Prometheus";
+        links = ntfyPanelLinks ++ [
+          {
+            title = "Alerting Rules & Silences";
+            url = "/alerting/list";
+          }
+        ];
+      })
+      (mkRow {
+        id = 20;
+        title = "Alert Evolution Over Time";
+        y = 17;
+      })
+      (mkTimeseries {
+        id = 22;
+        title = "Firing & Pending Alerts Over Time";
+        x = 0;
+        y = 18;
+        w = 12;
+        h = 8;
+        unit = "short";
+        min = 0;
+        decimals = 0;
+        stacking = "normal";
+        fillOpacity = 35;
+        lineInterpolation = "stepAfter";
+        spanNulls = false;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''count(ALERTS{alertstate="firing",severity="critical"}) or vector(0)'';
+            legendFormat = "Critical (firing)";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''count(ALERTS{alertstate="firing",severity="warning"}) or vector(0)'';
+            legendFormat = "Warning (firing)";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = ''count(ALERTS{alertstate="pending"}) or vector(0)'';
+            legendFormat = "Pending";
+          })
+        ];
+        overrides = [
+          (fieldOverride "Critical (firing)" [
+            (prop "color" {
+              mode = "fixed";
+              fixedColor = "red";
+            })
+          ])
+          (fieldOverride "Warning (firing)" [
+            (prop "color" {
+              mode = "fixed";
+              fixedColor = "orange";
+            })
+          ])
+          (fieldOverride "Pending" [
+            (prop "color" {
+              mode = "fixed";
+              fixedColor = "yellow";
+            })
+          ])
+        ];
+      })
+      (mkTimeseries {
+        id = 23;
+        title = "Alertmanager Notifications Over Time";
+        x = 12;
+        y = 18;
+        w = 12;
+        h = 8;
+        unit = "short";
+        min = 0;
+        decimals = 0;
+        drawStyle = "bars";
+        fillOpacity = 75;
+        spanNulls = false;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''round(sum(increase(alertmanager_notifications_total{integration="webhook"}[$__rate_interval]))) or vector(0)'';
+            legendFormat = "Sent (ntfy webhook)";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''round(sum(increase(alertmanager_notifications_failed_total{integration="webhook"}[$__rate_interval]))) or vector(0)'';
+            legendFormat = "Failed (ntfy webhook)";
+          })
+        ];
+        overrides = [
+          (fieldOverride "Sent (ntfy webhook)" [
+            (prop "color" {
+              mode = "fixed";
+              fixedColor = "blue";
+            })
+          ])
+          (fieldOverride "Failed (ntfy webhook)" [
+            (prop "color" {
+              mode = "fixed";
+              fixedColor = "red";
+            })
+          ])
+        ];
+      })
+      (mkRow {
+        id = 30;
+        title = "Alert History & Details (Selected Time Range)";
+        y = 26;
+      })
+      (mkTable {
+        id = 31;
+        title = "Alerts Fired in Time Range";
+        x = 0;
+        y = 27;
+        w = 24;
+        h = 10;
+        noValue = "No alerts fired in selected time range";
+        sortBy = [
+          {
+            displayName = "Last Seen Firing";
+            desc = true;
+          }
+        ];
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''(max without (alertstate) (ALERTS{alertstate="firing"}) * 2) or max without (alertstate) (ALERTS{alertstate="pending"}) or (max without (alertstate) (max_over_time(ALERTS{alertstate="firing"}[$__range])) * 0)'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''(last_over_time(ALERTS_FOR_STATE[$__range]) * 1000) and ((max without (alertstate) (ALERTS{alertstate=~"firing|pending"})) or max without (alertstate) (max_over_time(ALERTS{alertstate="firing"}[$__range])))'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = ''max without (alertstate) (max_over_time(timestamp(max_over_time(ALERTS{alertstate="firing"}[$__rate_interval]))[$__range:$__interval])) * 1000'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "D";
+            expr = ''max without (alertstate) (count_over_time(ALERTS{alertstate="firing"}[$__range])) * 15'';
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "merge";
+            options = { };
+          }
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+                __name__ = true;
+                job = true;
+              };
+              indexByName = {
+                "Value #A" = 0;
+                alertname = 1;
+                severity = 2;
+                "Value #B" = 3;
+                "Value #C" = 4;
+                "Value #D" = 5;
+              };
+              renameByName = {
+                alertname = "Alert";
+                severity = "Severity";
+                instance = "Host";
+                name = "Unit";
+                pool = "Pool";
+                device = "Device";
+                mountpoint = "Mountpoint";
+                "Value #A" = "Status";
+                "Value #B" = "Last Started";
+                "Value #C" = "Last Seen Firing";
+                "Value #D" = "Firing Duration";
+              };
+            };
+          }
+        ];
+        overrides = [
+          (fieldOverride "Status" [
+            (prop "mappings" alertStateMappings)
+            (prop "custom.cellOptions" {
+              type = "color-background";
+              mode = "basic";
+            })
+          ])
+          (fieldOverride "Severity" [
+            (prop "mappings" alertSeverityMappings)
+            (prop "custom.cellOptions" {
+              type = "color-text";
+            })
+          ])
+          (fieldOverride "Last Started" [ (prop "unit" "dateTimeAsLocal") ])
+          (fieldOverride "Last Seen Firing" [ (prop "unit" "dateTimeAsLocal") ])
+          (fieldOverride "Firing Duration" [ (prop "unit" "dtdurations") ])
+        ];
+      })
+      (mkRow {
+        id = 40;
+        title = "Alert Timeline";
+        y = 37;
+      })
+      (mkStateTimeline {
+        id = 21;
+        title = "Alert State Timeline";
+        x = 0;
+        y = 38;
+        w = 24;
+        h = 10;
+        noValue = "No alerts in selected time range";
+        mappings = alertTimelineMappings;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 1;
+          }
+          {
+            color = "red";
+            value = 2;
+          }
+        ];
+        targets = [
+          (mkTarget {
+            expr = ''(max without (alertstate, instance, job, severity, chip_name, actionability) (max_over_time(ALERTS{alertstate="firing"}[$__rate_interval])) * 2) or max without (alertstate, instance, job, severity, chip_name, actionability) (max_over_time(ALERTS{alertstate="pending"}[$__rate_interval]))'';
+            legendFormat = "";
+          })
+        ];
+        transformations = [
+          {
+            id = "renameByRegex";
+            options = {
+              regex = ''^\{alertname="([^"]+)",\s*[^=]+="([^"]+)",\s*[^=]+="([^"]+)".*\}$'';
+              renamePattern = "$1: $2 / $3";
+            };
+          }
+          {
+            id = "renameByRegex";
+            options = {
+              regex = ''^\{alertname="([^"]+)",\s*[^=]+="([^"]+)".*\}$'';
+              renamePattern = "$1: $2";
+            };
+          }
+          {
+            id = "renameByRegex";
+            options = {
+              regex = ''^\{alertname="([^"]+)"\}$'';
+              renamePattern = "$1";
+            };
+          }
         ];
       })
     ];
