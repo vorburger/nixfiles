@@ -23,6 +23,7 @@ let
             alert = "SystemdUnitFailed";
             expr = ''node_systemd_unit_state{state="failed"} == 1'';
             for = "2m";
+            keep_firing_for = "2m";
             labels.severity = "warning";
             annotations = {
               summary = "Systemd unit failed: {{ $labels.name }}";
@@ -458,6 +459,65 @@ let
                 };
               }
             ];
+          }
+        ];
+      }
+      {
+        name = "systemd-unit-failed-timer-flap";
+        interval = "1m";
+        input_series = [
+          {
+            # Fails at t=0..3m (fires at t=2m), briefly dips to 0 at t=4m
+            # (simulating a timer restart in activating/deactivating), fails
+            # again at t=5m, then genuinely recovers from t=6m onward.
+            series = ''node_systemd_unit_state{instance="127.0.0.1:9100",name="example-timer.service",state="failed"}'';
+            values = "1 1 1 1 0 1 0 0 0 0";
+          }
+        ];
+        alert_rule_test = [
+          {
+            # Stays firing during the brief 1m restart dip thanks to keep_firing_for = "2m"
+            eval_time = "4m";
+            alertname = "SystemdUnitFailed";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  name = "example-timer.service";
+                  state = "failed";
+                };
+                exp_annotations = {
+                  summary = "Systemd unit failed: example-timer.service";
+                  description = "Systemd unit example-timer.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes.";
+                };
+              }
+            ];
+          }
+          {
+            # Still firing 1m into recovery (within keep_firing_for = "2m")
+            eval_time = "7m";
+            alertname = "SystemdUnitFailed";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  name = "example-timer.service";
+                  state = "failed";
+                };
+                exp_annotations = {
+                  summary = "Systemd unit failed: example-timer.service";
+                  description = "Systemd unit example-timer.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes.";
+                };
+              }
+            ];
+          }
+          {
+            # Resolved once healthy for keep_firing_for = "2m" (t=6m, 7m, 8m)
+            eval_time = "8m";
+            alertname = "SystemdUnitFailed";
+            exp_alerts = [ ];
           }
         ];
       }

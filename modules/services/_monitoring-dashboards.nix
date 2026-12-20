@@ -488,7 +488,7 @@ in
       (mkStat {
         id = 2;
         title = "Failed Systemd Units";
-        expr = ''count(node_systemd_unit_state{instance=~"$instance",state="failed"} == 1) or vector(0)'';
+        expr = ''count(max_over_time(node_systemd_unit_state{instance=~"$instance",state="failed"}[2m]) == 1) or vector(0)'';
         x = 0;
         y = 1;
         thresholds = [
@@ -636,7 +636,7 @@ in
         noValue = "No failed systemd units";
         targets = [
           (mkTarget {
-            expr = ''node_systemd_unit_state{instance=~"$instance",state="failed"} == 1'';
+            expr = ''max_over_time(node_systemd_unit_state{instance=~"$instance",state="failed"}[2m]) == 1'';
             instant = true;
             format = "table";
           })
