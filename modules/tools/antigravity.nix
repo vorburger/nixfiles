@@ -244,6 +244,144 @@ in
               ${pkgs.coreutils}/bin/ln -sfn "$HOME/.gemini/config/mcp_config.json" "$HOME/.gemini/antigravity-ide/mcp_config.json"
             '';
 
+            # Workaround: Antigravity's built-in Linux terminal sandbox (sbox) does
+            # not mount /nix/store, /run/current-system, /etc/static, or /etc/profiles
+            # by default, causing:
+            #   - sbox: exec /proc/self/exe: no such file or directory
+            #   - sbox: installing certificate: localcert: no CA bundle found
+            #   - remote error: run bash: exec: "bash": executable file not found in $PATH.
+            #
+            # Related issues & PR:
+            #   - https://github.com/NixOS/nixpkgs/issues/593591
+            #   - https://github.com/jacopone/antigravity-nix/issues/167
+            #   - https://github.com/Hy4ri/antigravity-flake/pull/15
+            #
+            # Remove this activation block once either:
+            #   1. Google updates sbox to mount NixOS system paths natively, or
+            #   2. Hy4ri/antigravity-flake#15 merges and `antigravity` is bumped
+            #      past it (the launcher injects these rules before Hub starts,
+            #      avoiding any race with Hub's in-memory config.json).
+            #
+            # Security: intentionally grants /nix/store and /nix/var/nix/profiles
+            # instead of /nix so sandboxed commands cannot reach
+            # /nix/var/nix/daemon-socket/socket (vorburger is in nix trusted-users).
+            # Existing parent rules such as read_file(/nix) are still respected.
+            home.activation.antigravity-sandbox-config = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+              config_file="$HOME/.gemini/config/config.json"
+              target="$(${pkgs.coreutils}/bin/readlink -m -- "$config_file" 2>/dev/null || printf '%s' "$config_file")"
+
+              store_dir="${builtins.storeDir}"
+              home_dir="$HOME"
+              while [ "$home_dir" != "/" ] && [ "''${home_dir%/}" != "$home_dir" ]; do
+                home_dir="''${home_dir%/}"
+              done
+
+              rules=()
+              for p in \
+                "$store_dir" \
+                "/nix/var/nix/profiles" \
+                "/run/current-system" \
+                "/etc/static" \
+                "/etc/profiles" \
+                "$home_dir/.nix-profile" \
+                "''${XDG_STATE_HOME:-$home_dir/.local/state}/nix/profiles"
+              do
+                [ -e "$p" ] || continue
+                case "$p" in
+                  [!/]* | *[\(\)]* | *[[:cntrl:]]*) continue ;;
+                esac
+                rules+=("read_file($p)")
+              done
+
+              if [ "''${#rules[@]}" -gt 0 ]; then
+                input="/dev/null"
+                skip=0
+                if [ -e "$target" ] || [ -L "$target" ]; then
+                  if [ ! -f "$target" ] || [ ! -r "$target" ]; then
+                    echo "warning: antigravity-sandbox-config: cannot read $config_file; skipping" >&2
+                    skip=1
+                  else
+                    input="$target"
+                  fi
+                fi
+
+                if [ "$skip" -eq 0 ]; then
+                  updated=""
+                  if updated="$(
+                    ${pkgs.jq}/bin/jq -n --args '
+                      def norm: sub("/+$"; "") | if . == "" then "/" else . end;
+                      ["userSettings", "globalPermissionGrants", "allow"] as $path
+
+                      | [inputs] as $docs
+                      | if ($docs | length) > 1 then error("more than one JSON value") else ($docs[0] // {}) end
+                      | if type != "object" then error("top-level JSON value is not an object") else . end
+                      | reduce range(0; ($path | length) - 1) as $i (
+                          .;
+                          getpath($path[0:($i + 1)]) as $v
+                          | if ($v == null or ($v | type) == "object") then .
+                            else error("expected object at " + ($path[0:($i + 1)] | join(".")))
+                            end
+                        )
+                      | (getpath($path) // []) as $have
+                      | if ($have | type) != "array" then
+                          error("expected array at " + ($path | join(".")))
+                        else . end
+                      | ([
+                          $have[]
+                          | strings
+                          | select(startswith("read_file(") and endswith(")"))
+                          | .[10:-1]
+                          | select(startswith("/"))
+                          | norm
+                        ]) as $covered
+                      | ([
+                          $ARGS.positional[]
+                          | . as $r
+                          | ($r | .[10:-1] | norm) as $p
+                          | select(
+                              ($covered | any(. as $h | $h == "/" or $h == $p or ($p | startswith($h + "/"))))
+                              | not
+                            )
+                        ]) as $missing
+                      | if ($missing | length) == 0 then
+                          empty
+                        else
+                          setpath($path; $have + $missing)
+                        end
+                    ' "''${rules[@]}" <"$input" 2>/dev/null
+                  )"; then
+                    if [ -n "$updated" ]; then
+                      case "$target" in
+                        "$store_dir"/*)
+                          echo "warning: antigravity-sandbox-config: $config_file links into the Nix store; skipping" >&2
+                          ;;
+                        *)
+                          if [ -e "$target" ] && [ ! -w "$target" ]; then
+                            echo "warning: antigravity-sandbox-config: $config_file is read-only; skipping" >&2
+                          else
+                            dir="$(${pkgs.coreutils}/bin/dirname -- "$target")"
+                            tmp=""
+                            if (umask 077 && ${pkgs.coreutils}/bin/mkdir -p -- "$dir") &&
+                              tmp="$(umask 077 && ${pkgs.coreutils}/bin/mktemp -- "$dir/.config.json.XXXXXX")" &&
+                              { [ ! -e "$target" ] || ${pkgs.coreutils}/bin/chmod --reference="$target" "$tmp" 2>/dev/null || true; } &&
+                              printf '%s\n' "$updated" >"$tmp" &&
+                              ${pkgs.coreutils}/bin/mv -fT -- "$tmp" "$target"; then
+                              echo "antigravity-sandbox-config: added NixOS sandbox read_file rules to $config_file"
+                            else
+                              [ -z "$tmp" ] || ${pkgs.coreutils}/bin/rm -f -- "$tmp"
+                              echo "warning: antigravity-sandbox-config: failed to update $config_file" >&2
+                            fi
+                          fi
+                          ;;
+                      esac
+                    fi
+                  else
+                    echo "warning: antigravity-sandbox-config: cannot parse $config_file; skipping" >&2
+                  fi
+                fi
+              fi
+            '';
+
             systemd.user.services.github-mcp-pat-expiry-check = {
               Unit = {
                 Description = "Check GitHub MCP PAT validity and expiration";
