@@ -21,32 +21,6 @@ in
               boot.initrd.supportedFilesystems = [ "zfs" ];
               boot.zfs.requestEncryptionCredentials = true;
               systemd.services = {
-                # Problem: Sanoid running can deadlock a suspend! ;(
-                #   see https://docs.google.com/document/d/1IkcS15GkgPGHAYQDH7Q3ay5_rBrGw2BOqETMkl2tM-w/edit?tab=t.0
-                # Solution: Wrap Sanoid invocation with systemd-inhibit, and grant the
-                # unprivileged DynamicUser `sanoid` Polkit permission to acquire the
-                # blocking sleep lock (`org.freedesktop.login1.inhibit-block-sleep`).
-                sanoid = {
-                  serviceConfig = {
-                    ExecStart = lib.mkForce (
-                      lib.escapeShellArgs (
-                        [
-                          "${pkgs.systemd}/bin/systemd-inhibit"
-                          "--what=sleep"
-                          "--who=sanoid"
-                          "--why"
-                          "Sanoid ZFS snapshot in progress"
-                          "--mode=block"
-                          "${config.services.sanoid.package}/bin/sanoid"
-                          "--cron"
-                          "--configdir"
-                          "/etc/sanoid"
-                        ]
-                        ++ config.services.sanoid.extraArgs
-                      )
-                    );
-                  };
-                };
                 zfs-import-cache.serviceConfig.TimeoutStartSec = "90s";
                 zfs-import-scan.serviceConfig.TimeoutStartSec = "90s";
               }
@@ -83,6 +57,21 @@ in
               };
               services.sanoid = {
                 enable = true;
+                # Problem: Sanoid running can deadlock a suspend! ;(
+                #   see https://docs.google.com/document/d/1IkcS15GkgPGHAYQDH7Q3ay5_rBrGw2BOqETMkl2tM-w/edit?tab=t.0
+                # Solution: Wrap `sanoid` via `services.sanoid.package` with `systemd-inhibit`
+                # so upstream NixOS's `ExecStart` (including `--configdir` and `extraArgs`,
+                # which differ between nixpkgs-stable and nixpkgs-unstable) stays intact.
+                # Paired with the `security.polkit.extraConfig` rule above allowing the
+                # unprivileged DynamicUser `sanoid` to acquire `inhibit-block-sleep`.
+                package = pkgs.writeShellScriptBin "sanoid" ''
+                  exec ${pkgs.systemd}/bin/systemd-inhibit \
+                    --what=sleep \
+                    --who=sanoid \
+                    --why="Sanoid ZFS snapshot in progress" \
+                    --mode=block \
+                    ${pkgs.sanoid}/bin/sanoid "$@"
+                '';
                 interval = "*:0/15"; # For "frequently" snapshots.
                 datasets =
                   lib.genAttrs

@@ -310,7 +310,7 @@ We recommend using _[Sanoid](https://github.com/jimsalterjrs/sanoid)_ for Snapsh
 
 ### Preventing Suspend Deadlocks
 
-Running `sanoid` concurrently with system suspend can deadlock ZFS. To avoid this, `modules/services/zfs-extra.nix` wraps `sanoid.service`'s `ExecStart` in `systemd-inhibit --what=sleep --mode=block`.
+Running `sanoid` concurrently with system suspend can deadlock ZFS. To avoid this, `modules/services/zfs-extra.nix` wraps `sanoid` via `services.sanoid.package` with `systemd-inhibit --what=sleep --mode=block` (preserving upstream's `--configdir` and `extraArgs` across `nixpkgs-stable` and `nixpkgs-unstable`).
 
 Because NixOS's upstream `services.sanoid` runs as an unprivileged `DynamicUser=true` (`sanoid`), Polkit's `org.freedesktop.login1.inhibit-block-sleep` action defaults to `auth_admin_keep` for non-session daemons and fails with `Access denied as the requested operation requires interactive authentication`. `modules/services/zfs-extra.nix` therefore also adds a scoped `security.polkit.extraConfig` rule granting `org.freedesktop.login1.inhibit-block-sleep` to `subject.user == "sanoid"`.
 
