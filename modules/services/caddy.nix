@@ -160,6 +160,11 @@ lib.recursiveUpdate secret {
                     reverse_proxy 127.0.0.1:${toString config.services.monitoring.grafanaPort}
                   '';
             })
+            (lib.mkIf config.services.ntfy.enable {
+              ${config.services.ntfy.hostName}.extraConfig = ''
+                reverse_proxy 127.0.0.1:${toString config.services.ntfy.port}
+              '';
+            })
           ];
           # Auth: Passkey SSO via Pocket ID (id.home.vorburger.ch) + Tinyauth (auth.home.vorburger.ch) + (sso_auth);
           # wired on hello.home.vorburger.ch, vaish.home.vorburger.ch, and grafana.home.vorburger.ch.

@@ -2,20 +2,34 @@ let
   inherit (import ../../lib/mk-secret.nix) mkSecret;
   inherit (import ../../lib/mk-service.nix) mkService;
   network = import ../../lib/network.nix;
+  mkAlerts = import ./_monitoring-alerts.nix;
   mkDashboards = import ./_monitoring-dashboards.nix;
-  secret = mkSecret {
+  secretGrafana = mkSecret {
     name = "grafana";
-    moduleName = "monitoring";
+    moduleName = "_grafana";
     mode = "0440";
     group = "grafana";
     hosts = [ "titan" ];
   };
+  secretAlertmanagerNtfy = mkSecret {
+    name = "alertmanager-ntfy";
+    moduleName = "_alertmanager_ntfy";
+    mode = "0400";
+    owner = "root";
+    group = "root";
+    hosts = [ "titan" ];
+  };
 in
 { self, lib, ... }:
-lib.recursiveUpdate secret {
+{
+  flake.secretRules =
+    recipients:
+    (secretGrafana.flake.secretRules recipients)
+    // (secretAlertmanagerNtfy.flake.secretRules recipients);
+
   flake.nixosModules.monitoring = mkService {
     name = "monitoring";
-    description = "Prometheus server and Grafana monitoring stack";
+    description = "Prometheus server, Alertmanager, and Grafana monitoring stack";
     extraOptions = {
       hostName = lib.mkOption {
         type = lib.types.str;
@@ -31,6 +45,21 @@ lib.recursiveUpdate secret {
         type = lib.types.port;
         default = 9092;
         description = "Localhost port for Prometheus (avoiding 9090 used by Firestore Emulator UI and 9091 used by Transmission).";
+      };
+      alertmanagerPort = lib.mkOption {
+        type = lib.types.port;
+        default = 9093;
+        description = "Localhost port for Prometheus Alertmanager.";
+      };
+      alertmanagerNtfyPort = lib.mkOption {
+        type = lib.types.port;
+        default = 8000;
+        description = "Localhost port for alertmanager-ntfy webhook bridge.";
+      };
+      ntfyTopic = lib.mkOption {
+        type = lib.types.str;
+        default = "alerts";
+        description = "Target ntfy topic for Alertmanager notifications.";
       };
       prometheusRetentionTime = lib.mkOption {
         type = lib.types.str;
@@ -60,191 +89,326 @@ lib.recursiveUpdate secret {
             ${pkgs.gnused}/bin/sed 's/''${DS_[^}]*}/Prometheus/g' ${src} > $out
           '';
         curatedDashboards = mkDashboards { inherit pkgs; };
+        alerts = mkAlerts { inherit pkgs; };
         exporters = config.services.prometheus.exporters;
+        alertmanagerNtfySecretExists = builtins.pathExists ../../secrets/encrypted/alertmanager-ntfy.age;
+        useNtfy = config.services.ntfy.enable && alertmanagerNtfySecretExists;
       in
-      lib.recursiveUpdate secret.flake.nixosModules.monitoring {
-        services.prometheus = {
-          enable = true;
-          port = cfg.prometheusPort;
-          listenAddress = "127.0.0.1";
-          retentionTime = cfg.prometheusRetentionTime;
-          extraFlags = [
-            "--storage.tsdb.retention.size=${cfg.prometheusRetentionSize}"
-          ]
-          ++ lib.optional cfg.prometheusEnableAdminApi "--web.enable-admin-api";
-          globalConfig = {
-            scrape_interval = "15s";
-            evaluation_interval = "15s";
-          };
-          scrapeConfigs = [
-            {
-              job_name = "prometheus";
-              static_configs = [
-                {
-                  targets = [ "127.0.0.1:${toString cfg.prometheusPort}" ];
-                }
-              ];
-            }
-            {
-              job_name = "node";
-              static_configs = [
-                {
-                  targets = [ "127.0.0.1:${toString exporters.node.port}" ];
-                }
-              ];
-            }
-            {
-              job_name = "smartctl";
-              static_configs = [
-                {
-                  targets = [ "127.0.0.1:${toString exporters.smartctl.port}" ];
-                }
-              ];
-            }
-          ]
-          ++ lib.optional exporters.process.enable {
-            job_name = "process";
-            static_configs = [
-              {
-                targets = [ "127.0.0.1:${toString exporters.process.port}" ];
-              }
-            ];
-          }
-          ++ lib.optional exporters.zfs.enable {
-            job_name = "zfs";
-            static_configs = [
-              {
-                targets = [ "127.0.0.1:${toString exporters.zfs.port}" ];
-              }
-            ];
-          }
-          ++ lib.optional exporters.wireguard.enable {
-            job_name = "wireguard";
-            static_configs = [
-              {
-                targets = [ "127.0.0.1:${toString exporters.wireguard.port}" ];
-              }
-            ];
-            metric_relabel_configs = lib.mapAttrsToList (name: host: {
-              source_labels = [ "public_key" ];
-              regex = lib.escapeRegex host.publicKey;
-              target_label = "peer_name";
-              replacement = name;
-            }) network.hosts;
-          };
-        };
-
-        services.grafana = {
-          enable = true;
-          settings = {
-            server = {
-              http_addr = "127.0.0.1";
-              http_port = cfg.grafanaPort;
-            }
-            // lib.optionalAttrs useCaddy {
-              domain = cfg.hostName;
-              root_url = "https://${cfg.hostName}";
-            };
-            security = {
-              secret_key = "$__file{/run/secrets/grafana}";
-            }
-            // lib.optionalAttrs useProxyAuth {
-              disable_initial_admin_creation = true;
-            };
-            users = {
-              home_page = "/d/home";
-            }
-            // lib.optionalAttrs useProxyAuth {
-              auto_assign_org_role = "Admin";
-            };
-          }
-          // lib.optionalAttrs useProxyAuth {
-            auth = {
-              disable_login_form = true;
-              signout_redirect_url = "${config.services.tinyauth-extra.appUrl}/logout";
-            };
-            "auth.basic" = {
-              enabled = false;
-            };
-            "auth.proxy" = {
-              enabled = true;
-              header_name = "Remote-User";
-              header_property = "username";
-              auto_sign_up = true;
-              headers = "Email:Remote-Email Name:Remote-Name";
-              whitelist = "127.0.0.1, ::1";
-              enable_login_token = false;
-            };
-          };
-          provision = {
+      lib.mkMerge [
+        secretGrafana.flake.nixosModules._grafana
+        (lib.mkIf alertmanagerNtfySecretExists secretAlertmanagerNtfy.flake.nixosModules._alertmanager_ntfy)
+        {
+          services.prometheus = {
             enable = true;
-            datasources.settings = {
-              apiVersion = 1;
-              prune = true;
-              deleteDatasources = [
-                {
-                  name = "Prometheus";
-                  orgId = 1;
-                }
-              ];
-              datasources = [
-                {
-                  name = "Prometheus";
-                  uid = "prometheus";
-                  type = "prometheus";
-                  url = "http://127.0.0.1:${toString cfg.prometheusPort}";
-                  isDefault = true;
-                  jsonData = {
-                    timeInterval = "15s";
-                  };
-                }
-              ];
+            port = cfg.prometheusPort;
+            listenAddress = "127.0.0.1";
+            retentionTime = cfg.prometheusRetentionTime;
+            extraFlags = [
+              "--storage.tsdb.retention.size=${cfg.prometheusRetentionSize}"
+            ]
+            ++ lib.optional cfg.prometheusEnableAdminApi "--web.enable-admin-api";
+            globalConfig = {
+              scrape_interval = "15s";
+              evaluation_interval = "15s";
             };
-            dashboards.settings.providers = [
+            ruleFiles = [ alerts.rulesFile ];
+            alertmanagers = [
               {
-                name = "Infrastructure";
-                folder = "Infrastructure";
-                type = "file";
-                disableDeletion = true;
-                options.path = pkgs.linkFarm "grafana-dashboards" (
-                  lib.mapAttrsToList (name: path: { inherit name path; }) curatedDashboards
-                );
-              }
-              {
-                name = "Reference";
-                folder = "Reference";
-                type = "file";
-                disableDeletion = true;
-                options.path = pkgs.linkFarm "grafana-reference-dashboards" [
+                static_configs = [
                   {
-                    name = "node-exporter-full.json";
-                    path = fixDashboard (
-                      pkgs.fetchurl {
-                        url = "https://grafana.com/api/dashboards/1860/revisions/45/download";
-                        hash = "sha256-GExrdAnzBtp1Ul13cvcZRbEM6iOtFrXXjEaY6g6lGYY=";
-                      }
-                    );
-                  }
-                  {
-                    name = "smart-disk-monitoring.json";
-                    path = fixDashboard (
-                      pkgs.fetchurl {
-                        url = "https://grafana.com/api/dashboards/20204/revisions/1/download";
-                        hash = "sha256-2/JP+1OXQMnucpuxuiN4p8gM22bsDnJtHQDpgJ4lmXc=";
-                      }
-                    );
+                    targets = [ "127.0.0.1:${toString cfg.alertmanagerPort}" ];
                   }
                 ];
               }
             ];
+            alertmanager = {
+              enable = true;
+              listenAddress = "127.0.0.1";
+              port = cfg.alertmanagerPort;
+              checkConfig = true;
+              configuration = {
+                route = {
+                  receiver = if useNtfy then "ntfy" else "null";
+                  group_by = [
+                    "alertname"
+                    "instance"
+                  ];
+                  group_wait = "30s";
+                  group_interval = "5m";
+                  repeat_interval = "12h";
+                };
+                receivers = [
+                  { name = "null"; }
+                ]
+                ++ lib.optional useNtfy {
+                  name = "ntfy";
+                  webhook_configs = [
+                    {
+                      url = "http://127.0.0.1:${toString cfg.alertmanagerNtfyPort}/hook";
+                      send_resolved = true;
+                    }
+                  ];
+                };
+              };
+            };
+            alertmanager-ntfy = lib.mkIf useNtfy {
+              enable = true;
+              extraConfigFiles = [ "/run/secrets/alertmanager-ntfy" ];
+              settings = {
+                http.addr = "127.0.0.1:${toString cfg.alertmanagerNtfyPort}";
+                ntfy = {
+                  baseurl = "http://127.0.0.1:${toString config.services.ntfy.port}";
+                  notification = {
+                    topic = cfg.ntfyTopic;
+                    priority = ''status == "firing" ? (labels.severity == "critical" ? "urgent" : "high") : "default"'';
+                    headers = {
+                      X-Click = "https://${cfg.hostName}/d/home";
+                    };
+                  };
+                };
+              };
+            };
+            scrapeConfigs = [
+              {
+                job_name = "prometheus";
+                static_configs = [
+                  {
+                    targets = [ "127.0.0.1:${toString cfg.prometheusPort}" ];
+                  }
+                ];
+              }
+              {
+                job_name = "alertmanager";
+                static_configs = [
+                  {
+                    targets = [ "127.0.0.1:${toString cfg.alertmanagerPort}" ];
+                  }
+                ];
+              }
+              {
+                job_name = "node";
+                static_configs = [
+                  {
+                    targets = [ "127.0.0.1:${toString exporters.node.port}" ];
+                  }
+                ];
+              }
+              {
+                job_name = "smartctl";
+                static_configs = [
+                  {
+                    targets = [ "127.0.0.1:${toString exporters.smartctl.port}" ];
+                  }
+                ];
+              }
+            ]
+            ++ lib.optional exporters.process.enable {
+              job_name = "process";
+              static_configs = [
+                {
+                  targets = [ "127.0.0.1:${toString exporters.process.port}" ];
+                }
+              ];
+            }
+            ++ lib.optional exporters.zfs.enable {
+              job_name = "zfs";
+              static_configs = [
+                {
+                  targets = [ "127.0.0.1:${toString exporters.zfs.port}" ];
+                }
+              ];
+            }
+            ++ lib.optional exporters.wireguard.enable {
+              job_name = "wireguard";
+              static_configs = [
+                {
+                  targets = [ "127.0.0.1:${toString exporters.wireguard.port}" ];
+                }
+              ];
+              metric_relabel_configs = lib.mapAttrsToList (name: host: {
+                source_labels = [ "public_key" ];
+                regex = lib.escapeRegex host.publicKey;
+                target_label = "peer_name";
+                replacement = name;
+              }) network.hosts;
+            };
           };
-        };
-      };
+
+          systemd.services.alertmanager-ntfy.restartTriggers = lib.optionals useNtfy [
+            ../../secrets/encrypted/alertmanager-ntfy.age
+          ];
+
+          services.grafana = {
+            enable = true;
+            settings = {
+              server = {
+                http_addr = "127.0.0.1";
+                http_port = cfg.grafanaPort;
+              }
+              // lib.optionalAttrs useCaddy {
+                domain = cfg.hostName;
+                root_url = "https://${cfg.hostName}";
+              };
+              security = {
+                secret_key = "$__file{/run/secrets/grafana}";
+              }
+              // lib.optionalAttrs useProxyAuth {
+                disable_initial_admin_creation = true;
+              };
+              users = {
+                home_page = "/d/home";
+              }
+              // lib.optionalAttrs useProxyAuth {
+                auto_assign_org_role = "Admin";
+              };
+            }
+            // lib.optionalAttrs useProxyAuth {
+              auth = {
+                disable_login_form = true;
+                signout_redirect_url = "${config.services.tinyauth-extra.appUrl}/logout";
+              };
+              "auth.basic" = {
+                enabled = false;
+              };
+              "auth.proxy" = {
+                enabled = true;
+                header_name = "Remote-User";
+                header_property = "username";
+                auto_sign_up = true;
+                headers = "Email:Remote-Email Name:Remote-Name";
+                whitelist = "127.0.0.1, ::1";
+                enable_login_token = false;
+              };
+            };
+            provision = {
+              enable = true;
+              datasources.settings = {
+                apiVersion = 1;
+                prune = true;
+                deleteDatasources = [
+                  {
+                    name = "Prometheus";
+                    orgId = 1;
+                  }
+                  {
+                    name = "Alertmanager";
+                    orgId = 1;
+                  }
+                ];
+                datasources = [
+                  {
+                    name = "Prometheus";
+                    uid = "prometheus";
+                    type = "prometheus";
+                    url = "http://127.0.0.1:${toString cfg.prometheusPort}";
+                    isDefault = true;
+                    jsonData = {
+                      timeInterval = "15s";
+                    };
+                  }
+                  {
+                    name = "Alertmanager";
+                    uid = "alertmanager";
+                    type = "alertmanager";
+                    url = "http://127.0.0.1:${toString cfg.alertmanagerPort}";
+                    jsonData = {
+                      implementation = "prometheus";
+                      handleGrafanaManagedAlerts = false;
+                    };
+                  }
+                ];
+              };
+              dashboards.settings.providers = [
+                {
+                  name = "Infrastructure";
+                  folder = "Infrastructure";
+                  type = "file";
+                  disableDeletion = true;
+                  options.path = pkgs.linkFarm "grafana-dashboards" (
+                    lib.mapAttrsToList (name: path: { inherit name path; }) curatedDashboards
+                  );
+                }
+                {
+                  name = "Reference";
+                  folder = "Reference";
+                  type = "file";
+                  disableDeletion = true;
+                  options.path = pkgs.linkFarm "grafana-reference-dashboards" [
+                    {
+                      name = "node-exporter-full.json";
+                      path = fixDashboard (
+                        pkgs.fetchurl {
+                          url = "https://grafana.com/api/dashboards/1860/revisions/45/download";
+                          hash = "sha256-GExrdAnzBtp1Ul13cvcZRbEM6iOtFrXXjEaY6g6lGYY=";
+                        }
+                      );
+                    }
+                    {
+                      name = "smart-disk-monitoring.json";
+                      path = fixDashboard (
+                        pkgs.fetchurl {
+                          url = "https://grafana.com/api/dashboards/20204/revisions/1/download";
+                          hash = "sha256-2/JP+1OXQMnucpuxuiN4p8gM22bsDnJtHQDpgJ4lmXc=";
+                        }
+                      );
+                    }
+                  ];
+                }
+              ];
+            };
+          };
+        }
+      ];
   };
 
   perSystem =
     { pkgs, system, ... }:
     lib.optionalAttrs (system == "x86_64-linux") {
+      checks.prometheus-alerts =
+        let
+          alerts = mkAlerts { inherit pkgs; };
+          testAlertmanagerCfg = pkgs.writeText "alertmanager-ntfy-test.yaml" (
+            builtins.toJSON {
+              route = {
+                receiver = "ntfy";
+                group_by = [
+                  "alertname"
+                  "instance"
+                ];
+                group_wait = "30s";
+                group_interval = "5m";
+                repeat_interval = "12h";
+              };
+              receivers = [
+                { name = "null"; }
+                {
+                  name = "ntfy";
+                  webhook_configs = [
+                    {
+                      url = "http://127.0.0.1:8000/hook";
+                      send_resolved = true;
+                    }
+                  ];
+                }
+              ];
+            }
+          );
+        in
+        pkgs.runCommand "prometheus-alerts-check"
+          {
+            nativeBuildInputs = [
+              pkgs.prometheus.cli
+              pkgs.prometheus-alertmanager
+            ];
+          }
+          ''
+            set -euo pipefail
+            promtool check rules ${alerts.rulesFile}
+            promtool test rules ${alerts.testFile}
+            amtool check-config ${testAlertmanagerCfg}
+            echo "OK: promtool check/test rules and amtool check-config passed" > $out
+          '';
+
       checks.grafana-provisioning =
         let
           titanGrafana = self.nixosConfigurations.titan.config.services.grafana;
@@ -363,6 +527,15 @@ lib.recursiveUpdate secret {
                 echo "Prometheus datasource UID: $ds_uid"
                 if [ "$ds_uid" != "$expect_uid" ]; then
                   echo "Expected Prometheus datasource UID=$expect_uid, got: $ds_uid" >&2
+                  echo "$ds_json" >&2
+                  exit 1
+                fi
+
+                local am_uid
+                am_uid="$(echo "$ds_json" | jq -r '.[] | select(.name == "Alertmanager") | .uid')"
+                echo "Alertmanager datasource UID: $am_uid"
+                if [ "$am_uid" != "alertmanager" ]; then
+                  echo "Expected Alertmanager datasource UID=alertmanager, got: $am_uid" >&2
                   echo "$ds_json" >&2
                   exit 1
                 fi

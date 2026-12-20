@@ -1,6 +1,6 @@
 # Monitoring
 
-This repository provides two modular services for system telemetry and monitoring.
+This repository provides modular services for system telemetry, monitoring, and alerting.
 
 ## Usage
 
@@ -15,9 +15,13 @@ This repository provides two modular services for system telemetry and monitorin
   - **CVE Security Report** (`/d/cve`): Daily scan age, scanner errors, active CVEs by severity & actionability over time, and per-target breakdown (`titan`, `ixo`, `vinea`, etc.).
   - **Prometheus** (`/d/prometheus`): TSDB block size vs. the 30 GB retention cap, WAL and head chunk storage footprint, active head series, sample ingest rate, compaction/WAL error counts, and per-target scrape duration and sample counts.
 - **Reference Dashboards** (in the `Reference` folder): Community dashboards Node Exporter Full (`1860`, revision `45`) and SMART Disk Monitoring (`20204`, revision `1`), kept for deep ad-hoc exploration.
+- **ntfy**: <https://ntfy.home.vorburger.ch> (LAN and WireGuard only — never exposed to the public internet; token-authenticated with `auth-default-access: deny-all`).
 - **Local endpoints on `titan`**:
   - Grafana: `http://127.0.0.1:3001` (non-default port to avoid colliding with the `enola2ui` dev server on `3000`).
   - Prometheus: `http://127.0.0.1:9092` (non-default port to avoid colliding with the Firestore Emulator UI on `9090` and Transmission on `9091`).
+  - Alertmanager: `http://127.0.0.1:9093`.
+  - `alertmanager-ntfy`: `http://127.0.0.1:8000`.
+  - `ntfy-sh`: `http://127.0.0.1:2586`.
 
 ## Metrics Exporters (`services.metrics-exporter`)
 
@@ -41,8 +45,92 @@ Defined in `modules/services/metrics-exporter.nix`. Enabled by default on all ho
 
 Defined in `modules/services/monitoring.nix`. Enabled on `titan` via `modules/hosts/titan.nix`.
 
-- **Prometheus**: Listens on `http://127.0.0.1:9092` (configurable via `services.monitoring.prometheusPort`) with a **`15s` scrape and evaluation interval** (matching Grafana's `timeInterval = "15s"` so `rate(...[$__rate_interval])` panels never show `"No data"`), bounded to **`1y` / `30GB`** persisted TSDB blocks (`services.monitoring.prometheusRetentionTime` and `services.monitoring.prometheusRetentionSize`). Scrapes `prometheus` itself alongside `node`, `smartctl`, and (when enabled) `process`, `zfs`, and `wireguard` exporters. WireGuard targets apply `metric_relabel_configs` generated from `lib/network.nix` to map `public_key` to `peer_name`.
-- **Grafana**: Listens on `http://127.0.0.1:3001` (configurable via `services.monitoring.grafanaPort`), exposed via Caddy at `https://grafana.home.vorburger.ch` (`services.monitoring.hostName`). Provisioned declaratively with the `Prometheus` datasource (`uid: "prometheus"`), the `Infrastructure` folder (7 curated dashboards), and the `Reference` folder (community dashboards #1860 and #20204).
+- **Prometheus**: Listens on `http://127.0.0.1:9092` (configurable via `services.monitoring.prometheusPort`) with a **`15s` scrape and evaluation interval** (matching Grafana's `timeInterval = "15s"` so `rate(...[$__rate_interval])` panels never show `"No data"`), bounded to **`1y` / `30GB`** persisted TSDB blocks (`services.monitoring.prometheusRetentionTime` and `services.monitoring.prometheusRetentionSize`). Scrapes `prometheus` and `alertmanager` alongside `node`, `smartctl`, and (when enabled) `process`, `zfs`, and `wireguard` exporters. WireGuard targets apply `metric_relabel_configs` generated from `lib/network.nix` to map `public_key` to `peer_name`.
+- **Alert Rules** (`modules/services/_monitoring-alerts.nix`): Four declarative rule groups (`infrastructure`, `temperatures`, `cve-report`, and `prometheus-tsdb`), validated and unit-tested at build time via `checks.prometheus-alerts` (`promtool check rules` and `promtool test rules`).
+- **Alertmanager**: Listens on `http://127.0.0.1:9093` (`services.monitoring.alertmanagerPort`), validated by `amtool check-config`. Routes alerts to `alertmanager-ntfy` once `secrets/encrypted/alertmanager-ntfy.age` is provisioned (otherwise falls back cleanly to the `null` receiver while still exposing firing alerts in Grafana).
+- **`alertmanager-ntfy`**: Listens on `http://127.0.0.1:8000` (`services.monitoring.alertmanagerNtfyPort`) and publishes Alertmanager webhooks to local `ntfy-sh` topic `alerts` (`services.monitoring.ntfyTopic`), mapping `critical` alerts to `urgent` priority and attaching a click-through link to `https://grafana.home.vorburger.ch/d/home`.
+- **`ntfy` (`services.ntfy`)**: Defined in `modules/services/ntfy.nix` and enabled on `titan`. Runs `services.ntfy-sh` on `http://127.0.0.1:2586`, exposed via Caddy at `https://ntfy.home.vorburger.ch` (LAN and WireGuard only, `behind-proxy = true`, `auth-default-access = "deny-all"`, `enable-signup = false`).
+- **Grafana**: Listens on `http://127.0.0.1:3001` (configurable via `services.monitoring.grafanaPort`), exposed via Caddy at `https://grafana.home.vorburger.ch` (`services.monitoring.hostName`). Provisioned declaratively with the `Prometheus` datasource (`uid: "prometheus"`), the `Alertmanager` datasource (`uid: "alertmanager"`), the `Infrastructure` folder (7 curated dashboards), and the `Reference` folder (community dashboards #1860 and #20204).
+
+## Alerting & Push Setup (on `titan`)
+
+Until the two encrypted secrets below exist, `ntfy-sh` runs in `deny-all` mode without users and Alertmanager routes alerts to its `null` receiver (firing alerts are still visible in Grafana).
+
+Because `ntfy-sh` runs with `auth-default-access: deny-all`, it uses **two accounts** for least privilege:
+
+| Account        | Role / Access                                    | Who Uses It                                                                                                                    | How It Authenticates                                                                          |
+| :------------- | :----------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------- |
+| `vorburger`    | `admin` (full access)                            | You, in the web UI (`https://ntfy.home.vorburger.ch`) and F-Droid `ntfy` phone app, to subscribe to `alerts` and manage topics | Username + password (stored in your password manager), or an optional personal `tk_...` token |
+| `alertmanager` | `user`, ACL `alerts:wo` (write-only to `alerts`) | `alertmanager-ntfy` on `titan`, to publish alerts (cannot read alerts or touch other topics)                                   | Bearer token (`tk_...`) only                                                                  |
+
+Note that `ntfy user hash` and `ntfy token generate` are **pure stateless helper commands**: they simply print a bcrypt hash (`$2a$10$...`) or a random token (`tk_...`) to stdout and do **not** modify any database or server state. `ntfy-sh` applies the users, ACLs, and tokens declaratively from `/run/secrets/ntfy-env` on startup (no manual `ntfy user add` needed).
+
+1. **Generate two password hashes** (run `ntfy user hash` twice):
+   - **First run (`vorburger`):** Enter the password you want to use when logging into the web UI and phone app. Save that password in your password manager and copy the printed `$2a$10$...` hash.
+   - **Second run (`alertmanager`):** Enter any throwaway random password and copy the printed `$2a$10$...` hash. You can discard the plaintext — `alertmanager-ntfy` authenticates with a Bearer token, not a password, and `NTFY_AUTH_USERS` simply requires a bcrypt hash field for every declared user.
+
+   ```bash
+   ntfy user hash   # 1st: password for `vorburger` (keep in password manager)
+   ntfy user hash   # 2nd: throwaway random string for `alertmanager` (discard plaintext)
+   ```
+
+2. **Generate a Bearer token for `alertmanager-ntfy`**:
+
+   ```bash
+   ntfy token generate
+   ```
+
+   Copy the printed `tk_...` value. _(Optional: run it a second time if you also prefer logging in to your phone app with a personal token for `vorburger` instead of your password.)_
+
+3. **Create `secrets/encrypted/ntfy-env.age`**:
+
+   ```bash
+   ragenix -e secrets/encrypted/ntfy-env.age
+   ```
+
+   Paste the following (use single `$` signs inside systemd `EnvironmentFile`, unlike Docker Compose):
+
+   ```env
+   NTFY_AUTH_USERS=vorburger:<vorburger-bcrypt-hash>:admin,alertmanager:<alertmanager-throwaway-bcrypt-hash>:user
+   NTFY_AUTH_ACCESS=alertmanager:alerts:wo
+   NTFY_AUTH_TOKENS=alertmanager:<alertmanager-token>:alertmanager
+   ```
+
+   - `NTFY_AUTH_USERS`: Declares both accounts (`<username>:<bcrypt-hash>:<role>`).
+   - `NTFY_AUTH_ACCESS`: Restricts `alertmanager` to write-only (`wo`) on the `alerts` topic (`admin` already has full access).
+   - `NTFY_AUTH_TOKENS`: Provisions the `tk_...` Bearer token for `alertmanager`. _(If you generated an optional phone token for `vorburger`, append `,vorburger:<vorburger-token>:phone`.)_
+
+4. **Create `secrets/encrypted/alertmanager-ntfy.age`**:
+
+   ```bash
+   ragenix -e secrets/encrypted/alertmanager-ntfy.age
+   ```
+
+   Paste the **same** `<alertmanager-token>` (`tk_...`) from Step 2:
+
+   ```yaml
+   ntfy:
+     auth:
+       token: "<alertmanager-token>"
+   ```
+
+5. **Commit both encrypted secrets and switch `titan`**:
+
+   ```bash
+   nh os switch .
+   ```
+
+   Verify services are active with `journalctl -u ntfy-sh -u alertmanager -u alertmanager-ntfy -n 30 --no-pager`.
+
+6. **Subscribe on your phone (over WireGuard)**:
+   - Install **ntfy** from F-Droid (no Google Play Services / FCM needed; uses WebSockets and doubles as a UnifiedPush distributor).
+   - Set default server to `https://ntfy.home.vorburger.ch`, sign in as `vorburger` with your password (or optional personal token), and subscribe to topic `alerts`.
+
+7. **Send a test notification**:
+
+   ```bash
+   curl -H "Authorization: Bearer <alertmanager-token>" -d "test alert from titan" https://ntfy.home.vorburger.ch/alerts
+   ```
 
 ## Background
 
@@ -150,14 +238,6 @@ sudo systemctl start prometheus.service
 
 ## ToDo
 
-- **Phase 2 — Declarative alerting & sovereign push notifications**:
-  - Deploy self-hosted `ntfy-sh` at `https://ntfy.home.vorburger.ch` (LAN & WireGuard only, never exposed to the public internet, with `auth-default-access: deny-all` and Bearer token auth).
-  - Enable Prometheus Alertmanager + `alertmanager-ntfy`, wire Alertmanager into Grafana for viewing/silencing, and add `promtool`-validated alert rules:
-    - Failed systemd units (`>= 2m`), ZFS pool not `ONLINE`, SMART health failure, scrape target down.
-    - Disk free space warning/critical (`< 15%` / `< 5%`) on `/`, `/boot`, and `bardioc` (including `/tmp` monitoring; see [tmp.md](tmp.md)).
-    - Sustained high CPU, GPU, NVMe, and HDD temperatures (`>= 5m`).
-    - Daily CVE report alerts (see [cve-report.md](cve-report.md)): scan staleness (`> 36h`), scanner errors, day-over-day increase in any Critical CVE, and day-over-day increase in High + `fixable_by_lock_update` CVEs.
-    - Prometheus self-monitoring TSDB alerts: `PrometheusTsdbCompactionFailed` (`increase(prometheus_tsdb_compactions_failed_total[3h]) > 0`), `PrometheusTsdbWalTruncationFailed`, and `PrometheusTsdbNearSizeLimit` (`prometheus_tsdb_storage_blocks_bytes / prometheus_tsdb_retention_limit_bytes > 0.85`).
 - **Long-term Monarch-style downsampling with Thanos**:
   - Revisit if multi-year/decade history or additional hosts outgrow the `30GB` NVMe block cap.
   - Deploy NixOS `services.thanos` (`sidecar`, `compact` with `--retention.resolution-raw=30d`, `--retention.resolution-5m=1y`, `--retention.resolution-1h=0d`, `store`, and `query` with `--query.auto-downsampling`) backed by a local `FILESYSTEM` store or S3-compatible object storage (e.g., Garage/MinIO) on `bardioc`.

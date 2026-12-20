@@ -34,6 +34,7 @@
     self.nixosModules.hello
     self.nixosModules.metrics-exporter
     self.nixosModules.monitoring
+    self.nixosModules.ntfy
     self.nixosModules.caddy-extra
     self.nixosModules.pocket-id-extra
     self.nixosModules.tinyauth-extra
@@ -63,6 +64,7 @@
   services.enola2-dev.enable = lib.mkDefault false;
   services.wireguard.enable = lib.mkDefault false;
   services.metrics-exporter.enable = lib.mkDefault true;
+  services.ntfy.enable = lib.mkDefault false;
   services.nixarr.enable = lib.mkDefault false;
   services.nix-ld.enable = lib.mkDefault false;
   services.vsc-tunnel.enable = lib.mkDefault false;

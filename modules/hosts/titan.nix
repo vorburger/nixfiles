@@ -45,6 +45,7 @@ mkHost {
           enable = true;
           prometheusEnableAdminApi = true;
         };
+        services.ntfy.enable = true;
         services.metrics-exporter.enableDrm = true;
         services.enola = {
           enable = true;
