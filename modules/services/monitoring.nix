@@ -32,6 +32,16 @@ lib.recursiveUpdate secret {
         default = 9092;
         description = "Localhost port for Prometheus (avoiding 9090 used by Firestore Emulator UI and 9091 used by Transmission).";
       };
+      prometheusRetentionTime = lib.mkOption {
+        type = lib.types.str;
+        default = "1y";
+        description = "Maximum duration to retain Prometheus TSDB samples (e.g. '1y', '90d').";
+      };
+      prometheusRetentionSize = lib.mkOption {
+        type = lib.types.str;
+        default = "30GB";
+        description = "Maximum persisted TSDB block size for Prometheus (units: B, KB, MB, GB, TB; excludes WAL and compaction headroom of ~15-20%).";
+      };
     };
     content =
       {
@@ -56,11 +66,23 @@ lib.recursiveUpdate secret {
           enable = true;
           port = cfg.prometheusPort;
           listenAddress = "127.0.0.1";
+          retentionTime = cfg.prometheusRetentionTime;
+          extraFlags = [
+            "--storage.tsdb.retention.size=${cfg.prometheusRetentionSize}"
+          ];
           globalConfig = {
             scrape_interval = "15s";
             evaluation_interval = "15s";
           };
           scrapeConfigs = [
+            {
+              job_name = "prometheus";
+              static_configs = [
+                {
+                  targets = [ "127.0.0.1:${toString cfg.prometheusPort}" ];
+                }
+              ];
+            }
             {
               job_name = "node";
               static_configs = [
@@ -348,13 +370,13 @@ lib.recursiveUpdate secret {
                 local dash_count
                 dash_count="$(echo "$dash_json" | jq 'length')"
                 echo "Dashboard count: $dash_count"
-                if [ "$dash_count" -lt 8 ]; then
-                  echo "Expected at least 8 dashboards, got: $dash_count" >&2
+                if [ "$dash_count" -lt 9 ]; then
+                  echo "Expected at least 9 dashboards, got: $dash_count" >&2
                   echo "$dash_json" >&2
                   exit 1
                 fi
 
-                for uid in homelab-home homelab-processes homelab-hardware homelab-zfs homelab-wireguard homelab-cve; do
+                for uid in homelab-home homelab-processes homelab-hardware homelab-zfs homelab-wireguard homelab-cve homelab-prometheus; do
                   if ! echo "$dash_json" | jq -e --arg uid "$uid" 'any(.[]; .uid == $uid)' >/dev/null; then
                     echo "Missing expected dashboard UID: $uid" >&2
                     echo "$dash_json" >&2

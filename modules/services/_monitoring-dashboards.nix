@@ -61,6 +61,12 @@ let
       url = "/d/homelab-cve";
       icon = "doc";
     }
+    {
+      title = "Prometheus";
+      type = "link";
+      url = "/d/homelab-prometheus";
+      icon = "database";
+    }
   ];
 
   mkDashboard =
@@ -1674,6 +1680,249 @@ in
                 "Value #D" = "Low";
                 "Value #E" = "Unknown";
                 "Value #F" = "Fixable";
+              };
+            };
+          }
+        ];
+      })
+    ];
+  };
+
+  "homelab-prometheus.json" = mkDashboard {
+    uid = "homelab-prometheus";
+    title = "Prometheus";
+    templating = [ ];
+    tags = [
+      "homelab"
+      "prometheus"
+    ];
+    panels = [
+      (mkStat {
+        id = 1;
+        title = "TSDB Blocks Size";
+        expr = "prometheus_tsdb_storage_blocks_bytes";
+        x = 0;
+        y = 0;
+        unit = "bytes";
+      })
+      (mkStat {
+        id = 2;
+        title = "TSDB Cap Used";
+        expr = "100 * prometheus_tsdb_storage_blocks_bytes / clamp_min(prometheus_tsdb_retention_limit_bytes, 1)";
+        x = 4;
+        y = 0;
+        unit = "percent";
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 75;
+          }
+          {
+            color = "red";
+            value = 85;
+          }
+        ];
+      })
+      (mkStat {
+        id = 3;
+        title = "Retention Size Cap";
+        expr = "prometheus_tsdb_retention_limit_bytes";
+        x = 8;
+        y = 0;
+        unit = "bytes";
+      })
+      (mkStat {
+        id = 4;
+        title = "Active Head Series";
+        expr = "prometheus_tsdb_head_series";
+        x = 12;
+        y = 0;
+        unit = "short";
+      })
+      (mkStat {
+        id = 5;
+        title = "Ingest Rate";
+        expr = "rate(prometheus_tsdb_head_samples_appended_total[$__rate_interval])";
+        x = 16;
+        y = 0;
+        unit = "ops";
+      })
+      (mkStat {
+        id = 6;
+        title = "Compaction & WAL Errors (24h)";
+        expr = "increase(prometheus_tsdb_compactions_failed_total[24h]) + increase(prometheus_tsdb_wal_truncations_failed_total[24h])";
+        x = 20;
+        y = 0;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "red";
+            value = 1;
+          }
+        ];
+      })
+      (mkRow {
+        id = 10;
+        title = "TSDB Storage & Cardinality";
+        y = 4;
+      })
+      (mkTimeseries {
+        id = 11;
+        title = "TSDB Storage Breakdown vs. Cap";
+        x = 0;
+        y = 5;
+        w = 12;
+        h = 8;
+        unit = "bytes";
+        min = 0;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "prometheus_tsdb_storage_blocks_bytes";
+            legendFormat = "Blocks";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "prometheus_tsdb_wal_storage_size_bytes";
+            legendFormat = "WAL";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = "prometheus_tsdb_head_chunks_storage_size_bytes";
+            legendFormat = "Head chunks";
+          })
+          (mkTarget {
+            refId = "D";
+            expr = "prometheus_tsdb_retention_limit_bytes";
+            legendFormat = "Retention cap";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 12;
+        title = "Active Time Series";
+        x = 12;
+        y = 5;
+        w = 12;
+        h = 8;
+        unit = "short";
+        min = 0;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "prometheus_tsdb_head_series";
+            legendFormat = "Head series";
+          })
+        ];
+      })
+      (mkRow {
+        id = 20;
+        title = "Scrape Performance & Targets";
+        y = 13;
+      })
+      (mkTimeseries {
+        id = 21;
+        title = "Sample Ingest Rate";
+        x = 0;
+        y = 14;
+        w = 8;
+        h = 8;
+        unit = "ops";
+        min = 0;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "rate(prometheus_tsdb_head_samples_appended_total[$__rate_interval])";
+            legendFormat = "Samples/s";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 22;
+        title = "Scrape Duration by Target";
+        x = 8;
+        y = 14;
+        w = 8;
+        h = 8;
+        unit = "s";
+        min = 0;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "scrape_duration_seconds";
+            legendFormat = "{{job}} ({{instance}})";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 23;
+        title = "Samples Scraped per Target";
+        x = 16;
+        y = 14;
+        w = 8;
+        h = 8;
+        unit = "short";
+        min = 0;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "scrape_samples_scraped";
+            legendFormat = "{{job}} ({{instance}})";
+          })
+        ];
+      })
+      (mkTable {
+        id = 24;
+        title = "Scrape Targets Overview";
+        x = 0;
+        y = 22;
+        w = 24;
+        h = 7;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "up";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "scrape_duration_seconds";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = "scrape_samples_scraped";
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "merge";
+            options = { };
+          }
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+                __name__ = true;
+              };
+              renameByName = {
+                job = "Job";
+                instance = "Instance";
+                "Value #A" = "Up";
+                "Value #B" = "Scrape Duration (s)";
+                "Value #C" = "Samples";
               };
             };
           }
