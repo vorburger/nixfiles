@@ -21,6 +21,7 @@ At the same time, neither Fine-Grained PATs nor GitHub Apps can write (file issu
 2. **Zero-Trust Identity Isolation**: The machine account (e.g., `vorburger-agent`) has **zero collaborator rights** on public `vorburger/*` repositories (pure external-contributor / fork-and-PR model). It can only access private repositories if you explicitly invite it to them.
 3. **Human-Only Personal Git Pushes**: Personal `git push` over SSH (`git@github.com:vorburger/*`) remains strictly protected by hardware FIDO2/U2F touch confirmation ([YubiKey PAM U2F](yubikey.md)). Machine-account HTTPS pushes are scoped strictly to `https://github.com/vorburger-agent/*`.
 4. **Single Auditable AI Surface**: Both the `gh` CLI (and unused `gh-triage` timer) and VS Code's remote GitHub MCP endpoint (`https://api.githubcopilot.com/mcp/`) are intentionally removed from `dotfiles`. Antigravity's local stdio `github-mcp-server` wrapper and the path-scoped `git-credential-github-agent` helper are the sole GitHub integrations.
+5. **Respecting Upstream AI Policies**: Known repository AI/automation policies are tracked publicly in [`vorburger-agent/vorburger-agent/policies.yaml`](https://github.com/vorburger-agent/vorburger-agent/blob/main/policies.yaml), and checked via the global [`github-agent` skill](https://github.com/vorburger/aifiles/blob/main/skills/github-agent/SKILL.md) (registered across all workspaces via `~/.gemini/config/skills.json` from `dotfiles`).
 
 ## Manual Setup Checklist (Dedicated Machine Account & PAT)
 

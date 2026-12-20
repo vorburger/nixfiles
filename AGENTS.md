@@ -42,4 +42,5 @@
 - **GitHub MCP & Machine Account**:
   - Always use the `github` MCP server (backed by the dedicated GitHub Machine Account via `modules/tools/antigravity.nix`) for GitHub operations. Never ask the user to run `gh auth login`; the `gh` CLI is intentionally removed.
   - Always obtain explicit user confirmation before posting any issue, comment, review, or pull request on GitHub.
+  - Follow the global `github-agent` skill (from `aifiles`) to check `vorburger-agent/vorburger-agent/policies.yaml` and respect each repository's AI/automation policy before posting or preparing commits/PRs.
   - Whenever any `github` MCP tool call returns `401 Bad credentials` (or unauthorized), immediately and prominently inform the user that `/run/secrets/github-mcp-pat` has expired or been revoked, and provide the renewal command (`ragenix -e secrets/encrypted/github-mcp-pat.age` followed by `nh os switch .`).
