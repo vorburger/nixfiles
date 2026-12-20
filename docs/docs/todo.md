@@ -96,6 +96,8 @@
 
 1. https://github.com/pdf/zfs_exporter
 
+1. Set up notifications / alerting for daily CVE scan results from `services.cve-report` on `titan` (see [reference/cve-report.md](reference/cve-report.md)): keep open whether to wire this via `services.cve-report.postHook` (e.g. tasks, email/ntfy, or private GitHub Code Scanning SARIF upload) or via Prometheus/Grafana monitoring, alerting, and notifications; optionally also pass `--baseline-findings` across runs to highlight only new/resolved CVEs since the previous day.
+
 ## Workstations & Laptops
 
 1. [Console & Graphical](https://gemini.google.com/app/9f5bc52b2379e178)
