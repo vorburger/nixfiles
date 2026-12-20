@@ -41,6 +41,16 @@ in
         default = 3001;
         description = "Localhost port for Grafana (avoiding 3000 used by enola2ui dev server).";
       };
+      enableImageRenderer = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Enable grafana-image-renderer service for rendering Grafana panels and dashboards to PNG/PDF via headless Chromium.";
+      };
+      grafanaImageRendererPort = lib.mkOption {
+        type = lib.types.port;
+        default = 8081;
+        description = "Localhost port for grafana-image-renderer.";
+      };
       prometheusPort = lib.mkOption {
         type = lib.types.port;
         default = 9092;
@@ -269,6 +279,51 @@ in
             ../../secrets/encrypted/alertmanager-ntfy.age
           ];
 
+          systemd.services.grafana-image-renderer-token = lib.mkIf cfg.enableImageRenderer {
+            description = "Generate ephemeral auth token shared between Grafana and grafana-image-renderer";
+            before = [
+              "grafana.service"
+              "grafana-image-renderer.service"
+            ];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              RuntimeDirectory = "grafana-image-renderer-token";
+              RuntimeDirectoryMode = "0750";
+              RuntimeDirectoryPreserve = "yes";
+              Group = "grafana";
+              UMask = "0077";
+            };
+            script = ''
+              set -euo pipefail
+              dir=/run/grafana-image-renderer-token
+              if [ ! -s "$dir/token" ] || [ ! -s "$dir/env" ]; then
+                token="$(${pkgs.openssl}/bin/openssl rand -hex 32)"
+                umask 0077
+                printf 'AUTH_TOKEN=%s\n' "$token" > "$dir/env.tmp"
+                chmod 0400 "$dir/env.tmp"
+                chown root:root "$dir/env.tmp"
+                mv -f "$dir/env.tmp" "$dir/env"
+
+                printf '%s' "$token" > "$dir/token.tmp"
+                chmod 0440 "$dir/token.tmp"
+                chown root:grafana "$dir/token.tmp"
+                mv -f "$dir/token.tmp" "$dir/token"
+              fi
+            '';
+          };
+
+          systemd.services.grafana = lib.mkIf cfg.enableImageRenderer {
+            requires = [ "grafana-image-renderer-token.service" ];
+            after = [ "grafana-image-renderer-token.service" ];
+          };
+
+          systemd.services.grafana-image-renderer = lib.mkIf cfg.enableImageRenderer {
+            requires = [ "grafana-image-renderer-token.service" ];
+            after = [ "grafana-image-renderer-token.service" ];
+            serviceConfig.EnvironmentFile = "/run/grafana-image-renderer-token/env";
+          };
+
           services.grafana = {
             enable = true;
             settings = {
@@ -292,6 +347,9 @@ in
               // lib.optionalAttrs useProxyAuth {
                 auto_assign_org_role = "Admin";
               };
+            }
+            // lib.optionalAttrs cfg.enableImageRenderer {
+              rendering.renderer_token = "$__file{/run/grafana-image-renderer-token/token}";
             }
             // lib.optionalAttrs useProxyAuth {
               auth = {
@@ -388,6 +446,14 @@ in
               ];
             };
           };
+
+          services.grafana-image-renderer = lib.mkIf cfg.enableImageRenderer {
+            enable = true;
+            provisionGrafana = true;
+            settings = {
+              server.addr = "127.0.0.1:${toString cfg.grafanaImageRendererPort}";
+            };
+          };
         }
       ];
   };
@@ -454,6 +520,22 @@ in
       checks.grafana-provisioning =
         let
           titanGrafana = self.nixosConfigurations.titan.config.services.grafana;
+          titanImageRenderer = self.nixosConfigurations.titan.config.services.grafana-image-renderer;
+          titanImageRendererPkg = self.nixosConfigurations.titan.pkgs.grafana-image-renderer;
+          testRendererTokenFile = pkgs.writeText "grafana-test-renderer-token" "test-renderer-token-for-nix-check";
+          titanRendererCheckJson = pkgs.writeText "grafana-image-renderer-config-test.json" (
+            builtins.toJSON {
+              inherit (titanImageRenderer) enable;
+              inherit (titanImageRenderer) provisionGrafana;
+              serverAddr = titanImageRenderer.settings.server.addr;
+              browserTimezone = titanImageRenderer.settings.browser.timezone;
+              grafanaServerUrl = titanGrafana.settings.rendering.server_url;
+              grafanaCallbackUrl = titanGrafana.settings.rendering.callback_url;
+              grafanaRendererToken = titanGrafana.settings.rendering.renderer_token;
+              rendererEnvFile =
+                self.nixosConfigurations.titan.config.systemd.services.grafana-image-renderer.serviceConfig.EnvironmentFile;
+            }
+          );
           settingsFormatIni = pkgs.formats.ini {
             listToValue = lib.concatMapStringsSep " " (lib.generators.mkValueStringDefault { });
             mkKeyValue = lib.generators.mkKeyValueDefault {
@@ -464,6 +546,11 @@ in
             lib.recursiveUpdate titanGrafana.settings {
               server.http_port = 13001;
               security.secret_key = "test-secret-key-for-nix-check";
+              rendering = {
+                server_url = "http://127.0.0.1:18081/render";
+                callback_url = "http://127.0.0.1:13001";
+                renderer_token = "$__file{${testRendererTokenFile}}";
+              };
               analytics = {
                 reporting_enabled = false;
                 check_for_updates = false;
@@ -500,7 +587,19 @@ in
           ''
             set -euo pipefail
 
+            jq -e '
+              .enable == true
+              and .provisionGrafana == true
+              and .serverAddr == "127.0.0.1:8081"
+              and .browserTimezone == "Europe/Zurich"
+              and .grafanaServerUrl == "http://127.0.0.1:8081/render"
+              and .grafanaCallbackUrl == "http://127.0.0.1:3001"
+              and .grafanaRendererToken == "$__file{/run/grafana-image-renderer-token/token}"
+              and .rendererEnvFile == "/run/grafana-image-renderer-token/env"
+            ' ${titanRendererCheckJson} >/dev/null
+
             PID=""
+            RENDERER_PID=""
             cleanup() {
               if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
                 kill "$PID" 2>/dev/null || true
@@ -508,7 +607,15 @@ in
               fi
               PID=""
             }
-            trap cleanup EXIT
+            cleanup_all() {
+              cleanup
+              if [ -n "$RENDERER_PID" ] && kill -0 "$RENDERER_PID" 2>/dev/null; then
+                kill "$RENDERER_PID" 2>/dev/null || true
+                wait "$RENDERER_PID" 2>/dev/null || true
+              fi
+              RENDERER_PID=""
+            }
+            trap cleanup_all EXIT
 
             run_grafana_and_check() {
               local work_dir="$1"
@@ -559,6 +666,18 @@ in
                 if [ "$role" != "Admin" ]; then
                   echo "Expected org role=Admin, got: $role (response: $role_json)" >&2
                   cat "$log_file" >&2
+                  exit 1
+                fi
+
+                local frontend_json
+                frontend_json="$(curl -sf "''${auth_args[@]}" http://127.0.0.1:13001/api/frontend/settings)"
+                if ! echo "$frontend_json" | jq -e '
+                  .rendererAvailable == true and ((.rendererVersion // "") | length > 0)
+                ' >/dev/null; then
+                  echo "Expected Grafana /api/frontend/settings to report rendererAvailable=true and non-empty rendererVersion" >&2
+                  echo "$frontend_json" | jq '{rendererAvailable, rendererVersion}' >&2 || echo "$frontend_json" >&2
+                  cat "$log_file" >&2
+                  cat "$TMPDIR/renderer.log" >&2
                   exit 1
                 fi
 
@@ -860,6 +979,46 @@ in
 
               cleanup
             }
+
+            echo "=== Starting grafana-image-renderer (mock browser) ==="
+            TEST_RENDERER_TOKEN="$(cat ${testRendererTokenFile})"
+            AUTH_TOKEN="$TEST_RENDERER_TOKEN" \
+              ${lib.getExe titanImageRendererPkg} server \
+                --server.addr 127.0.0.1:18081 \
+                --browser.path /bin/true \
+                >"$TMPDIR/renderer.log" 2>&1 &
+            RENDERER_PID=$!
+
+            renderer_ready=0
+            for _ in $(seq 1 30); do
+              if ! kill -0 "$RENDERER_PID" 2>/dev/null; then
+                echo "grafana-image-renderer exited prematurely! Log output:" >&2
+                cat "$TMPDIR/renderer.log" >&2
+                exit 1
+              fi
+              if curl -sf http://127.0.0.1:18081/healthz >/dev/null 2>&1; then
+                renderer_ready=1
+                break
+              fi
+              sleep 0.2
+            done
+            if [ "$renderer_ready" -ne 1 ]; then
+              echo "Timed out waiting for grafana-image-renderer /healthz! Log output:" >&2
+              cat "$TMPDIR/renderer.log" >&2
+              exit 1
+            fi
+            curl -sf http://127.0.0.1:18081/render/version \
+              | jq -e '(.version // "") | length > 0' >/dev/null
+            unauth_status="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Auth-Token: -" "http://127.0.0.1:18081/render?url=http://127.0.0.1:1")"
+            if [ "$unauth_status" != "401" ]; then
+              echo "Expected /render with default '-' token to return 401, got: $unauth_status" >&2
+              exit 1
+            fi
+            auth_status="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Auth-Token: $TEST_RENDERER_TOKEN" "http://127.0.0.1:18081/render")"
+            if [ "$auth_status" != "400" ]; then
+              echo "Expected /render with valid token and missing url to return 400, got: $auth_status" >&2
+              exit 1
+            fi
 
             echo "=== Test 1: Fresh DB provisioning ==="
             run_grafana_and_check "$TMPDIR/fresh" "${titanGrafana.settings.paths.provisioning}" "prometheus"
