@@ -138,8 +138,64 @@ in
                 echo "GitHub MCP PAT OK (''${days_left} days remaining; expires ''${expiry})."
               '';
             };
+
+            gitCredentialGithubAgent = pkgs.writeShellApplication {
+              name = "git-credential-github-agent";
+              runtimeInputs = [ pkgs.coreutils ];
+              text = ''
+                # Scoped Git credential helper for https://github.com/vorburger-agent/*
+                if [ "''${1:-}" != "get" ]; then
+                  exit 0
+                fi
+
+                protocol=""
+                host=""
+                path=""
+                while IFS='=' read -r key value || [ -n "$key" ]; do
+                  [ -z "$key" ] && break
+                  case "$key" in
+                    protocol) protocol="$value" ;;
+                    host) host="$value" ;;
+                    path) path="$value" ;;
+                  esac
+                done
+
+                if [ "$protocol" != "https" ] || [ "$host" != "github.com" ]; then
+                  exit 0
+                fi
+
+                case "$path" in
+                  vorburger-agent/*) ;;
+                  *) exit 0 ;;
+                esac
+
+                secret_file="/run/secrets/github-mcp-pat"
+                if [ ! -r "$secret_file" ]; then
+                  exit 0
+                fi
+
+                pat="$(tr -d '\n\r ' < "$secret_file")"
+                if [ -z "$pat" ]; then
+                  exit 0
+                fi
+
+                printf 'username=vorburger-agent\npassword=%s\n' "$pat"
+              '';
+            };
           in
           {
+            xdg.configFile."git/config".text = ''
+              # Scoped HTTPS credential helper for the dedicated GitHub Machine Account.
+              # Reuses /run/secrets/github-mcp-pat strictly for https://github.com/vorburger-agent/*;
+              # personal vorburger/* SSH pushes remain YubiKey-protected.
+              [credential "https://github.com"]
+                useHttpPath = true
+
+              [credential "https://github.com/vorburger-agent"]
+                helper =
+                helper = ${gitCredentialGithubAgent}/bin/git-credential-github-agent
+            '';
+
             home.activation.antigravity-mcp-config = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
               ${pkgs.coreutils}/bin/mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity" "$HOME/.gemini/antigravity-ide"
               ${pkgs.jq}/bin/jq -n \

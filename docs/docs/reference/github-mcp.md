@@ -19,8 +19,8 @@ At the same time, neither Fine-Grained PATs nor GitHub Apps can write (file issu
 
 1. **GitHub Terms of Service Compliance**: Section 3 (_Account Requirements_) of the GitHub Terms of Service explicitly permits one free _machine account_ in addition to one free personal account, owned by a human who takes responsibility for its automated actions.
 2. **Zero-Trust Identity Isolation**: The machine account (e.g., `vorburger-agent`) has **zero collaborator rights** on public `vorburger/*` repositories (pure external-contributor / fork-and-PR model). It can only access private repositories if you explicitly invite it to them.
-3. **Human-Only Git Pushes**: Personal `git push` over SSH remains strictly protected by hardware FIDO2/U2F touch confirmation ([YubiKey PAM U2F](yubikey.md)).
-4. **Single Auditable AI Surface**: Both the `gh` CLI (and unused `gh-triage` timer) and VS Code's remote GitHub MCP endpoint (`https://api.githubcopilot.com/mcp/`) are intentionally removed from `dotfiles`. Antigravity's local stdio `github-mcp-server` wrapper is the sole GitHub integration.
+3. **Human-Only Personal Git Pushes**: Personal `git push` over SSH (`git@github.com:vorburger/*`) remains strictly protected by hardware FIDO2/U2F touch confirmation ([YubiKey PAM U2F](yubikey.md)). Machine-account HTTPS pushes are scoped strictly to `https://github.com/vorburger-agent/*`.
+4. **Single Auditable AI Surface**: Both the `gh` CLI (and unused `gh-triage` timer) and VS Code's remote GitHub MCP endpoint (`https://api.githubcopilot.com/mcp/`) are intentionally removed from `dotfiles`. Antigravity's local stdio `github-mcp-server` wrapper and the path-scoped `git-credential-github-agent` helper are the sole GitHub integrations.
 
 ## Manual Setup Checklist (Dedicated Machine Account & PAT)
 
@@ -64,6 +64,13 @@ Defined in `modules/tools/antigravity.nix`:
 
 - **RAM-only secret injection (`github-mcp-server-wrapper`)**: Instead of interpolating the plaintext token into `~/.gemini/config/mcp_config.json`, `mcp_config.json` executes `github-mcp-server-wrapper`. At launch, the wrapper reads `/run/secrets/github-mcp-pat` directly from tmpfs RAM, exports `GITHUB_PERSONAL_ACCESS_TOKEN` and `GITHUB_TOOLSETS="default,actions,discussions"`, and `exec`s `github-mcp-server stdio`. No plaintext PAT is ever written to persistent disk.
 - **Why local stdio instead of remote MCP**: GitHub's remote MCP endpoint (`https://api.githubcopilot.com/mcp/`) does not support OAuth Dynamic Client Registration (RFC 7591) and drops raw-PAT SSE stream subscriptions with `session not found`. Local stdio works reliably across all hosts.
+- **Scoped HTTPS Git credential helper (`git-credential-github-agent`)**: Configured via Home Manager `xdg.configFile."git/config"` (`~/.config/git/config`) with `useHttpPath = true` for `https://github.com`, registering the helper only under `[credential "https://github.com/vorburger-agent"]`. It reuses `/run/secrets/github-mcp-pat` directly from tmpfs RAM (no extra SSH key or secret to manage) and enforces defense-in-depth checks in the script itself: only `get` requests for `protocol=https`, `host=github.com`, and `path=vorburger-agent/*` receive credentials; all other hosts, paths (including `vorburger/*` and lookalikes like `vorburger-agent-evil/*`), and `store`/`erase` operations return nothing. Personal SSH pushes to `vorburger/*` remain YubiKey-protected.
+
+  ```bash
+  git remote add vorburger-agent https://github.com/vorburger-agent/<repo>.git
+  git push -u vorburger-agent <branch>
+  ```
+
 - **Daily expiration check (`github-mcp-pat-expiry-check.timer`)**: Runs once daily (with `RandomizedDelaySec = "1h"` and `Persistent = true`) whenever `/run/secrets/github-mcp-pat` exists:
   - Passes the PAT to `curl` via stdin (`--config -`) so it never appears in `/proc/<pid>/cmdline`.
   - Offline / network failures exit `0` to avoid false alarms.
