@@ -21,7 +21,7 @@ let
           }
           {
             alert = "SystemdUnitFailed";
-            expr = ''node_systemd_unit_state{state="failed"} == 1'';
+            expr = ''max by (instance, job, name) ((node_systemd_unit_state{state="failed"} == 1) or on(instance, job, name) (systemd_unit_failed == 1)) == 1'';
             for = "2m";
             keep_firing_for = "2m";
             labels.severity = "warning";
@@ -278,7 +278,6 @@ let
                   severity = "warning";
                   instance = "127.0.0.1:9100";
                   name = "sanoid.service";
-                  state = "failed";
                 };
                 exp_annotations = {
                   summary = "Systemd unit failed: sanoid.service";
@@ -485,7 +484,6 @@ let
                   severity = "warning";
                   instance = "127.0.0.1:9100";
                   name = "example-timer.service";
-                  state = "failed";
                 };
                 exp_annotations = {
                   summary = "Systemd unit failed: example-timer.service";
@@ -504,7 +502,6 @@ let
                   severity = "warning";
                   instance = "127.0.0.1:9100";
                   name = "example-timer.service";
-                  state = "failed";
                 };
                 exp_annotations = {
                   summary = "Systemd unit failed: example-timer.service";
@@ -516,6 +513,67 @@ let
           {
             # Resolved once healthy for keep_firing_for = "2m" (t=6m, 7m, 8m)
             eval_time = "8m";
+            alertname = "SystemdUnitFailed";
+            exp_alerts = [ ];
+          }
+        ];
+      }
+      {
+        name = "systemd-unit-failed-survives-nixos-switch";
+        interval = "1m";
+        input_series = [
+          {
+            # Drops to 0 at t=4m when NixOS switch-to-configuration calls systemd.reset_failed()
+            series = ''node_systemd_unit_state{instance="127.0.0.1:9100",job="node",name="enola-builder.service",state="failed",type="oneshot"}'';
+            values = "1 1 1 1 0 0 0 0 0 0 0";
+          }
+          {
+            # Persistent textfile collector stays 1 until genuine recovery at t=8m
+            series = ''systemd_unit_failed{instance="127.0.0.1:9100",job="node",name="enola-builder.service"}'';
+            values = "1 1 1 1 1 1 1 1 0 0 0";
+          }
+        ];
+        alert_rule_test = [
+          {
+            eval_time = "3m";
+            alertname = "SystemdUnitFailed";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  job = "node";
+                  name = "enola-builder.service";
+                };
+                exp_annotations = {
+                  summary = "Systemd unit failed: enola-builder.service";
+                  description = "Systemd unit enola-builder.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes.";
+                };
+              }
+            ];
+          }
+          {
+            # Still firing 3m after reset_failed() (beyond keep_firing_for = "2m") with identical labels
+            eval_time = "7m";
+            alertname = "SystemdUnitFailed";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  job = "node";
+                  name = "enola-builder.service";
+                };
+                exp_annotations = {
+                  summary = "Systemd unit failed: enola-builder.service";
+                  description = "Systemd unit enola-builder.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes.";
+                };
+              }
+            ];
+          }
+          {
+            # Resolved 2m after genuine recovery at t=8m
+            eval_time = "10m";
             alertname = "SystemdUnitFailed";
             exp_alerts = [ ];
           }
