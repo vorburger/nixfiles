@@ -1,6 +1,10 @@
 # Curated declarative Grafana dashboards for infrastructure monitoring.
 # Prefixed with `_` so import-tree does not auto-import it as a flake-parts module.
-{ pkgs }:
+{
+  pkgs,
+  lib ? pkgs.lib,
+  ntfyUrl ? null,
+}:
 let
   ds = {
     type = "prometheus";
@@ -67,7 +71,31 @@ let
       url = "/d/prometheus";
       icon = "database";
     }
-  ];
+  ]
+  ++ lib.optional (ntfyUrl != null) {
+    title = "ntfy";
+    type = "link";
+    url = ntfyUrl;
+    icon = "external link";
+    targetBlank = true;
+  };
+
+  firingAlertsLinks =
+    if ntfyUrl != null then
+      [
+        {
+          title = "ntfy Alerts";
+          url = ntfyUrl;
+          targetBlank = true;
+        }
+      ]
+    else
+      [
+        {
+          title = "Alerting & Silences";
+          url = "/alerting/list";
+        }
+      ];
 
   mkDashboard =
     {
@@ -284,6 +312,7 @@ let
       noValue ? "No data",
       transformations ? [ ],
       overrides ? [ ],
+      links ? [ ],
     }:
     {
       inherit
@@ -291,6 +320,7 @@ let
         title
         targets
         transformations
+        links
         ;
       type = "table";
       datasource = ds;
@@ -488,6 +518,7 @@ in
             value = 1;
           }
         ];
+        links = firingAlertsLinks;
       })
       (mkStat {
         id = 4;
@@ -663,6 +694,7 @@ in
             };
           }
         ];
+        links = firingAlertsLinks;
       })
       (mkRow {
         id = 10;

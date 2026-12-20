@@ -88,11 +88,12 @@ in
           pkgs.runCommand "fixed-dashboard.json" { } ''
             ${pkgs.gnused}/bin/sed 's/''${DS_[^}]*}/Prometheus/g' ${src} > $out
           '';
-        curatedDashboards = mkDashboards { inherit pkgs; };
         alerts = mkAlerts { inherit pkgs; };
         exporters = config.services.prometheus.exporters;
         alertmanagerNtfySecretExists = builtins.pathExists ../../secrets/encrypted/alertmanager-ntfy.age;
         useNtfy = config.services.ntfy.enable && alertmanagerNtfySecretExists;
+        ntfyUrl = if useNtfy then "https://${config.services.ntfy.hostName}/${cfg.ntfyTopic}" else null;
+        curatedDashboards = mkDashboards { inherit pkgs lib ntfyUrl; };
       in
       lib.mkMerge [
         secretGrafana.flake.nixosModules._grafana
@@ -161,8 +162,9 @@ in
                   notification = {
                     topic = cfg.ntfyTopic;
                     priority = ''status == "firing" ? (labels.severity == "critical" ? "urgent" : "high") : "default"'';
-                    headers = {
+                    templates.headers = {
                       X-Click = "https://${cfg.hostName}/d/home";
+                      X-Sequence-ID = "{{ .Fingerprint }}-{{ .StartsAt.Unix }}";
                     };
                   };
                 };
@@ -367,6 +369,9 @@ in
       checks.prometheus-alerts =
         let
           alerts = mkAlerts { inherit pkgs; };
+          titanAlertmanagerNtfySettings = pkgs.writeText "alertmanager-ntfy-settings-test.json" (
+            builtins.toJSON self.nixosConfigurations.titan.config.services.prometheus.alertmanager-ntfy.settings
+          );
           testAlertmanagerCfg = pkgs.writeText "alertmanager-ntfy-test.yaml" (
             builtins.toJSON {
               route = {
@@ -397,6 +402,7 @@ in
         pkgs.runCommand "prometheus-alerts-check"
           {
             nativeBuildInputs = [
+              pkgs.jq
               pkgs.prometheus.cli
               pkgs.prometheus-alertmanager
             ];
@@ -406,7 +412,14 @@ in
             promtool check rules ${alerts.rulesFile}
             promtool test rules ${alerts.testFile}
             amtool check-config ${testAlertmanagerCfg}
-            echo "OK: promtool check/test rules and amtool check-config passed" > $out
+            jq -e '
+              (.ntfy.notification | has("headers") | not)
+              and (.ntfy.notification.templates.title | type == "string" and length > 0)
+              and (.ntfy.notification.templates.description | type == "string" and length > 0)
+              and (.ntfy.notification.templates.headers["X-Click"] == "https://grafana.home.vorburger.ch/d/home")
+              and (.ntfy.notification.templates.headers["X-Sequence-ID"] == "{{ .Fingerprint }}-{{ .StartsAt.Unix }}")
+            ' ${titanAlertmanagerNtfySettings} >/dev/null
+            echo "OK: promtool check/test rules, amtool check-config, and alertmanager-ntfy settings passed" > $out
           '';
 
       checks.grafana-provisioning =
@@ -555,6 +568,26 @@ in
                   if ! echo "$dash_json" | jq -e --arg uid "$uid" 'any(.[]; .uid == $uid)' >/dev/null; then
                     echo "Missing expected dashboard UID: $uid" >&2
                     echo "$dash_json" >&2
+                    exit 1
+                  fi
+                done
+
+                local home_json
+                home_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/home")"
+                if ! echo "$home_json" | jq -e '
+                  .dashboard.links | any(.[]; .url == "https://ntfy.home.vorburger.ch/alerts" and .targetBlank == true)
+                ' >/dev/null; then
+                  echo "Missing expected ntfy top-bar link on home dashboard" >&2
+                  echo "$home_json" >&2
+                  exit 1
+                fi
+                for panel_id in 3 9; do
+                  if ! echo "$home_json" | jq -e --argjson id "$panel_id" '
+                    .dashboard.panels[] | select(.id == $id) | .links |
+                    (length == 1 and .[0].url == "https://ntfy.home.vorburger.ch/alerts" and .[0].targetBlank == true)
+                  ' >/dev/null; then
+                    echo "Missing expected single ntfy Firing Alerts link on panel id=$panel_id" >&2
+                    echo "$home_json" >&2
                     exit 1
                   fi
                 done
