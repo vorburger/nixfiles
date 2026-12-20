@@ -112,12 +112,20 @@ Prometheus TSDB (`/var/lib/prometheus2/data`) is backed up daily via `services.b
 
 Do **not** back up a live Prometheus TSDB directory with plain `rsync`: active WAL and head files change mid-copy and risk crash-inconsistent backups. The backup job triggers `POST /api/v1/admin/tsdb/snapshot`, syncs the consistent hardlinked snapshot, and deletes the temporary snapshot via an `EXIT` trap so compacted blocks do not leak NVMe space.
 
-`bardioc/services/prometheus` uses the `daily-only` Sanoid snapshot template (`14` daily, `4` weekly, `0` frequent/hourly) in `modules/services/zfs-extra.nix` to avoid snapshot bloat from daily TSDB block compaction.
+`bardioc/services/prometheus` uses the `daily-only` Sanoid snapshot template (`45` daily, `12` weekly, `0` frequent/hourly, `0` monthly/yearly — ~3-month undo window) in `modules/services/zfs-extra.nix`:
 
-One-time ZFS dataset setup on `titan` (using `quota=60G` — 2× the `30GB` Prometheus block cap to leave room for WAL/compaction deltas across snapshots):
+- **Two layers of protection:**
+  - **Daily backup to `bardioc`** protects against single-SSD failure (`/` is a non-redundant `ext4` NVMe drive; `bardioc` is a mirrored, checksummed, scrubbed ZFS pool) and sets up future off-site `syncoid` replication.
+  - **ZFS snapshots on top of the backup** protect against `rsync --delete` silently propagating mistakes or corruption (e.g., an accidental Nix refactor reverting `retentionTime` to `15d`, a Prometheus TSDB bug / `ext4` corruption, or a botched migration), giving a ~3-month undo window via `zfs rollback` or `.zfs/snapshot/`.
+- **Why `daily-only` prevents snapshot bloat (compaction math):**
+  - Prometheus compacts immutable blocks exponentially (`2h → 6h → 18h → 54h → ~7d → max 31d`). Once a block reaches `31d`, it is never rewritten until pruned at `1y` (or the `30GB` cap) and is shared zero-copy across ZFS snapshots.
+  - The `default` Sanoid template (`frequently=8, hourly=48, monthly=24, yearly=100`) would take 56 pointless sub-day snapshots on a daily-updated dataset, pin intermediate compaction generations for months, and keep pruned >1-year-old blocks forever (`yearly=100`), defeating the `1y` / `30GB` cap.
+  - With `daily-only` (`daily = 45`, `weekly = 12`), only the active compaction tiers plus ~3 months of pruned tail blocks are ever pinned (~9–12 GB overhead on `titan` alone, ~17–21 GB at the full `30GB` multi-host cap — ~0.2% of the 8 TB `bardioc` pool, comfortably inside `quota=80G`).
+
+One-time ZFS dataset setup on `titan` (`quota=80G` = `30GB` TSDB cap + ~17–21 GB worst-case snapshot overhead across 45 daily + 12 weekly snapshots + safety margin):
 
 ```bash
-sudo zfs create -p -o quota=60G bardioc/services/prometheus
+sudo zfs create -p -o quota=80G bardioc/services/prometheus
 sudo zfs set mountpoint=legacy bardioc/services/prometheus
 sudo chattr -i /bardioc/services
 sudo mkdir -p /bardioc/services/prometheus

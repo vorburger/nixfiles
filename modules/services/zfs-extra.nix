@@ -96,8 +96,8 @@ in
                   "daily-only" = {
                     frequently = 0;
                     hourly = 0;
-                    daily = 14;
-                    weekly = 4;
+                    daily = 45;
+                    weekly = 12;
                     monthly = 0;
                     yearly = 0;
                   };
