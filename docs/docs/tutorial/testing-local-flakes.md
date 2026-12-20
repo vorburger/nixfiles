@@ -1,8 +1,6 @@
 # Testing External Flakes Locally
 
-This guide explains how to temporarily modify your `nixfiles` configuration to test local changes to an external Flake (such as `antigravity-nix`) before submitting a pull request or upstreaming the fix.
-
----
+This guide explains how to temporarily modify your `nixfiles` configuration to test local changes to an external Flake (such as `my-flake`) before submitting a pull request or upstreaming the fix.
 
 ## The Challenge
 
@@ -10,16 +8,14 @@ In a Flake-based system like `nixfiles`, inputs are pinned using `flake.lock`. F
 
 To test local changes to an external flake, you must update the input declaration, regenerate the main `flake.nix`, update the lock file, and then rebuild.
 
----
-
 ## Step-by-Step Guide
 
 ### 1. Declare the Local Path
 
-Find the module where the external flake input is declared (e.g., `modules/tools/antigravity.nix`) and change its URL to point to your local repository clone:
+Find the module where the external flake input is declared (e.g., `modules/tools/my-flake.nix`) and change its URL to point to your local repository clone:
 
 ```nix
-flake-file.inputs.antigravity.url = "path:/home/username/git/github.com/jacopone/antigravity-nix";
+flake-file.inputs.my-flake.url = "path:/home/username/git/github.com/example/my-flake";
 ```
 
 <!-- prettier-ignore-start -->
@@ -61,10 +57,10 @@ Even though `flake.nix` now references the local path, Nix still uses the locked
 nix flake update <input-name>
 ```
 
-For example, to update the `antigravity` input:
+For example, to update the `my-flake` input:
 
 ```bash
-nix flake update antigravity
+nix flake update my-flake
 ```
 
 ### 4. Apply and Rebuild
@@ -77,13 +73,11 @@ nh os switch .
 
 _(On a vanilla NixOS system without `nh`, run `nixos-rebuild switch --flake . --sudo`.)_
 
----
-
 ## Reverting Back to Upstream
 
 Once you have verified your changes and are ready to revert to the upstream flake:
 
-1. Restore the URL in the module file (e.g., reset `modules/tools/antigravity.nix` back to `"github:jacopone/antigravity-nix"`).
+1. Restore the URL in the module file (e.g., reset `modules/tools/my-flake.nix` back to `"github:example/my-flake"`).
 2. Regenerate the flake:
 
    ```bash
@@ -93,7 +87,7 @@ Once you have verified your changes and are ready to revert to the upstream flak
 3. Update the lockfile to pin back to the remote repository:
 
    ```bash
-   nix flake update antigravity
+   nix flake update my-flake
    ```
 
 4. Clean up any build results if needed.
