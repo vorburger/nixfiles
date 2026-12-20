@@ -60,5 +60,13 @@
       publicKey = "2btOOzL+xitatzcGzwUpDog5S+PY+82miOnoWrTPGxA=";
       trusted = true;
     };
+
+    mobile = {
+      role = "client";
+      wireguardIpv4 = "10.25.75.7";
+      wireguardIpv6 = "fd25:75::7";
+      publicKey = "mLPHyFMJ+kAN/uR1D384PjOeOFntEQZdWP29cFxAHlM=";
+      trusted = false;
+    };
   };
 }
