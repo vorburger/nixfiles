@@ -227,6 +227,12 @@ See [Monitoring ToDo](reference/monitoring.md#todo).
 
 1. Show Git rev (SHA) in bootloader menu
 
+## History
+
+1. https://github.com/vorburger/vorburger-homelab-production#todo
+
+1. https://github.com/vorburger/Notes/blob/master/ToDo/homelab.md
+
 ## Future
 
 1. [Enola.dev](https://docs.enola.dev) AI for https://github.com/NixOS/nixpkgs/pulls ?
