@@ -20,7 +20,12 @@ let
     hosts = [ "titan" ];
   };
 in
-{ self, lib, ... }:
+{
+  inputs,
+  self,
+  lib,
+  ...
+}:
 {
   flake.secretRules =
     recipients:
@@ -469,650 +474,687 @@ in
 
   perSystem =
     { pkgs, system, ... }:
-    lib.optionalAttrs (system == "x86_64-linux") {
-      checks.prometheus-alerts =
-        let
-          alerts = mkAlerts { inherit pkgs; };
-          titanAlerts = mkAlerts { pkgs = self.nixosConfigurations.titan.pkgs; };
-          titanPrometheus = self.nixosConfigurations.titan.config.services.prometheus;
-          titanPrometheusYaml =
-            self.nixosConfigurations.titan.config.environment.etc."prometheus/prometheus.yaml".source;
-          titanPrometheusRulesEtc =
-            self.nixosConfigurations.titan.config.environment.etc."prometheus/rules/alerts.yaml".source;
-          titanReloadTriggers =
-            self.nixosConfigurations.titan.config.systemd.services.prometheus-config-reload.restartTriggers;
-          titanPrometheusConfigCheck = pkgs.writeText "prometheus-config-check.json" (
-            builtins.toJSON {
-              inherit (titanPrometheus)
-                enableReload
-                checkConfig
-                extraFlags
-                ruleFiles
-                ;
-              etcRulesSource = toString titanPrometheusRulesEtc;
-              expectedRulesSource = toString titanAlerts.rulesFile;
-              reloadTriggers = map toString titanReloadTriggers;
-            }
-          );
-          titanAlertmanagerNtfySettings = pkgs.writeText "alertmanager-ntfy-settings-test.json" (
-            builtins.toJSON self.nixosConfigurations.titan.config.services.prometheus.alertmanager-ntfy.settings
-          );
-          testAlertmanagerCfg = pkgs.writeText "alertmanager-ntfy-test.yaml" (
-            builtins.toJSON {
-              route = {
-                receiver = "ntfy";
-                group_by = [
-                  "alertname"
-                  "instance"
-                ];
-                group_wait = "30s";
-                group_interval = "5m";
-                repeat_interval = "12h";
-              };
-              receivers = [
-                { name = "null"; }
-                {
-                  name = "ntfy";
-                  webhook_configs = [
-                    {
-                      url = "http://127.0.0.1:8000/hook";
-                      send_resolved = true;
-                    }
+    lib.optionalAttrs (system == "x86_64-linux") (
+      let
+        monitoringTestSystem = inputs.nixpkgs.lib.nixosSystem {
+          inherit system;
+          modules = [
+            inputs.ragenix.nixosModules.default
+            self.nixosModules.locale-ch
+            self.nixosModules.metrics-exporter
+            self.nixosModules.monitoring
+            self.nixosModules.ntfy
+            self.nixosModules.tinyauth-extra
+            (
+              { lib, ... }:
+              {
+                options.services = {
+                  caddy-extra.enable = lib.mkEnableOption "caddy-extra (test stub)";
+                  zfs-extra.enable = lib.mkEnableOption "zfs-extra (test stub)";
+                  wireguard.enable = lib.mkEnableOption "wireguard (test stub)";
+                  cve-report.enable = lib.mkEnableOption "cve-report (test stub)";
+                };
+                config = {
+                  system.stateVersion = "26.05";
+                  services = {
+                    locale-ch.enable = true;
+                    metrics-exporter.enable = true;
+                    monitoring.enable = true;
+                    ntfy.enable = true;
+                    caddy-extra.enable = true;
+                    tinyauth-extra.enable = true;
+                  };
+                };
+              }
+            )
+          ];
+        };
+      in
+      {
+        checks.prometheus-alerts =
+          let
+            alerts = mkAlerts { inherit pkgs; };
+            testAlerts = mkAlerts { inherit (monitoringTestSystem) pkgs; };
+            testPrometheus = monitoringTestSystem.config.services.prometheus;
+            testPrometheusYaml =
+              monitoringTestSystem.config.environment.etc."prometheus/prometheus.yaml".source;
+            testPrometheusRulesEtc =
+              monitoringTestSystem.config.environment.etc."prometheus/rules/alerts.yaml".source;
+            testReloadTriggers =
+              monitoringTestSystem.config.systemd.services.prometheus-config-reload.restartTriggers;
+            testPrometheusConfigCheck = pkgs.writeText "prometheus-config-check.json" (
+              builtins.toJSON {
+                inherit (testPrometheus)
+                  enableReload
+                  checkConfig
+                  extraFlags
+                  ruleFiles
+                  ;
+                etcRulesSource = toString testPrometheusRulesEtc;
+                expectedRulesSource = toString testAlerts.rulesFile;
+                reloadTriggers = map toString testReloadTriggers;
+              }
+            );
+            testAlertmanagerNtfySettings = pkgs.writeText "alertmanager-ntfy-settings-test.json" (
+              builtins.toJSON monitoringTestSystem.config.services.prometheus.alertmanager-ntfy.settings
+            );
+            testAlertmanagerCfg = pkgs.writeText "alertmanager-ntfy-test.yaml" (
+              builtins.toJSON {
+                route = {
+                  receiver = "ntfy";
+                  group_by = [
+                    "alertname"
+                    "instance"
                   ];
-                }
+                  group_wait = "30s";
+                  group_interval = "5m";
+                  repeat_interval = "12h";
+                };
+                receivers = [
+                  { name = "null"; }
+                  {
+                    name = "ntfy";
+                    webhook_configs = [
+                      {
+                        url = "http://127.0.0.1:8000/hook";
+                        send_resolved = true;
+                      }
+                    ];
+                  }
+                ];
+              }
+            );
+          in
+          pkgs.runCommand "prometheus-alerts-check"
+            {
+              nativeBuildInputs = [
+                pkgs.jq
+                pkgs.prometheus.cli
+                pkgs.prometheus-alertmanager
+                (pkgs.python3.withPackages (ps: [ ps.pyyaml ]))
               ];
             }
-          );
-        in
-        pkgs.runCommand "prometheus-alerts-check"
-          {
-            nativeBuildInputs = [
-              pkgs.jq
-              pkgs.prometheus.cli
-              pkgs.prometheus-alertmanager
-              (pkgs.python3.withPackages (ps: [ ps.pyyaml ]))
-            ];
-          }
-          ''
-            set -euo pipefail
-            promtool check config --syntax-only ${titanPrometheusYaml}
-            promtool check rules ${alerts.rulesFile}
-            promtool test rules ${alerts.testFile}
-            amtool check-config ${testAlertmanagerCfg}
-            jq -e '
-              .expectedRulesSource as $expected |
-              .enableReload == true
-              and .checkConfig == false
-              and (.extraFlags | index("--rules.alert.for-grace-period=1m")) != null
-              and .ruleFiles == ["/etc/prometheus/rules/alerts.yaml"]
-              and .etcRulesSource == $expected
-              and (.reloadTriggers | index($expected)) != null
-            ' ${titanPrometheusConfigCheck} >/dev/null
-            python3 - <<'EOF'
-            import re
-            import sys
-            import yaml
+            ''
+              set -euo pipefail
+              promtool check config --syntax-only ${testPrometheusYaml}
+              promtool check rules ${alerts.rulesFile}
+              promtool test rules ${alerts.testFile}
+              amtool check-config ${testAlertmanagerCfg}
+              jq -e '
+                .expectedRulesSource as $expected |
+                .enableReload == true
+                and .checkConfig == false
+                and (.extraFlags | index("--rules.alert.for-grace-period=1m")) != null
+                and .ruleFiles == ["/etc/prometheus/rules/alerts.yaml"]
+                and .etcRulesSource == $expected
+                and (.reloadTriggers | index($expected)) != null
+              ' ${testPrometheusConfigCheck} >/dev/null
+              python3 - <<'EOF'
+              import re
+              import sys
+              import yaml
 
-            UNIT_SECONDS = {
-                "ms": 0.001,
-                "s": 1,
-                "m": 60,
-                "h": 3600,
-                "d": 86400,
-                "w": 604800,
-                "y": 31536000,
-            }
+              UNIT_SECONDS = {
+                  "ms": 0.001,
+                  "s": 1,
+                  "m": 60,
+                  "h": 3600,
+                  "d": 86400,
+                  "w": 604800,
+                  "y": 31536000,
+              }
 
-            def parse_duration_seconds(raw: str) -> float:
-                parts = re.findall(r"(\d+)(ms|s|m|h|d|w|y)", raw)
-                if not parts or "".join(f"{n}{u}" for n, u in parts) != raw:
-                    raise ValueError(f"Unsupported Prometheus duration: {raw!r}")
-                return sum(int(n) * UNIT_SECONDS[u] for n, u in parts)
+              def parse_duration_seconds(raw: str) -> float:
+                  parts = re.findall(r"(\d+)(ms|s|m|h|d|w|y)", raw)
+                  if not parts or "".join(f"{n}{u}" for n, u in parts) != raw:
+                      raise ValueError(f"Unsupported Prometheus duration: {raw!r}")
+                  return sum(int(n) * UNIT_SECONDS[u] for n, u in parts)
 
-            with open("${alerts.rulesFile}", "r", encoding="utf-8") as fh:
-                doc = yaml.safe_load(fh)
+              with open("${alerts.rulesFile}", "r", encoding="utf-8") as fh:
+                  doc = yaml.safe_load(fh)
 
-            bad = []
-            for group in doc.get("groups", []):
-                for rule in group.get("rules", []):
-                    if "alert" not in rule or "for" not in rule:
-                        continue
-                    secs = parse_duration_seconds(str(rule["for"]))
-                    if 0 < secs < 60:
-                        bad.append((group.get("name"), rule["alert"], rule["for"]))
+              bad = []
+              for group in doc.get("groups", []):
+                  for rule in group.get("rules", []):
+                      if "alert" not in rule or "for" not in rule:
+                          continue
+                      secs = parse_duration_seconds(str(rule["for"]))
+                      if 0 < secs < 60:
+                          bad.append((group.get("name"), rule["alert"], rule["for"]))
 
-            if bad:
-                print(f"Alert rules with for < 1m (below --rules.alert.for-grace-period=1m): {bad}", file=sys.stderr)
-                sys.exit(1)
-            EOF
-            jq -e '
-              (.ntfy.notification | has("headers") | not)
-              and (.ntfy.notification.templates.title | type == "string" and length > 0)
-              and (.ntfy.notification.templates.description | type == "string" and length > 0)
-              and (.ntfy.notification.templates.headers["X-Click"] == "{{ with index .Annotations \"__dashboardUid__\" }}https://grafana.home.vorburger.ch/d/{{ . }}{{ else }}https://grafana.home.vorburger.ch/d/alerts{{ end }}")
-              and (.ntfy.notification.templates.headers["X-Sequence-ID"] == "{{ .Fingerprint }}-{{ .StartsAt.Unix }}")
-            ' ${titanAlertmanagerNtfySettings} >/dev/null
-            echo "OK: promtool check/test rules, prometheus config assertions, amtool check-config, and alertmanager-ntfy settings passed" > $out
-          '';
+              if bad:
+                  print(f"Alert rules with for < 1m (below --rules.alert.for-grace-period=1m): {bad}", file=sys.stderr)
+                  sys.exit(1)
+              EOF
+              jq -e '
+                (.ntfy.notification | has("headers") | not)
+                and (.ntfy.notification.templates.title | type == "string" and length > 0)
+                and (.ntfy.notification.templates.description | type == "string" and length > 0)
+                and (.ntfy.notification.templates.headers["X-Click"] == "{{ with index .Annotations \"__dashboardUid__\" }}https://grafana.home.vorburger.ch/d/{{ . }}{{ else }}https://grafana.home.vorburger.ch/d/alerts{{ end }}")
+                and (.ntfy.notification.templates.headers["X-Sequence-ID"] == "{{ .Fingerprint }}-{{ .StartsAt.Unix }}")
+              ' ${testAlertmanagerNtfySettings} >/dev/null
+              echo "OK: promtool check/test rules, prometheus config assertions, amtool check-config, and alertmanager-ntfy settings passed" > $out
+            '';
 
-      checks.grafana-provisioning =
-        let
-          titanGrafana = self.nixosConfigurations.titan.config.services.grafana;
-          titanImageRenderer = self.nixosConfigurations.titan.config.services.grafana-image-renderer;
-          titanImageRendererPkg = self.nixosConfigurations.titan.pkgs.grafana-image-renderer;
-          testRendererTokenFile = pkgs.writeText "grafana-test-renderer-token" "test-renderer-token-for-nix-check";
-          titanRendererCheckJson = pkgs.writeText "grafana-image-renderer-config-test.json" (
-            builtins.toJSON {
-              inherit (titanImageRenderer) enable;
-              inherit (titanImageRenderer) provisionGrafana;
-              serverAddr = titanImageRenderer.settings.server.addr;
-              browserTimezone = titanImageRenderer.settings.browser.timezone;
-              grafanaServerUrl = titanGrafana.settings.rendering.server_url;
-              grafanaCallbackUrl = titanGrafana.settings.rendering.callback_url;
-              grafanaRendererToken = titanGrafana.settings.rendering.renderer_token;
-              rendererEnvFile =
-                self.nixosConfigurations.titan.config.systemd.services.grafana-image-renderer.serviceConfig.EnvironmentFile;
-            }
-          );
-          settingsFormatIni = pkgs.formats.ini {
-            listToValue = lib.concatMapStringsSep " " (lib.generators.mkValueStringDefault { });
-            mkKeyValue = lib.generators.mkKeyValueDefault {
-              mkValueString = v: if v == null then "" else lib.generators.mkValueStringDefault { } v;
-            } "=";
-          };
-          testConfigIni = settingsFormatIni.generate "grafana-test-config.ini" (
-            lib.recursiveUpdate titanGrafana.settings {
-              server.http_port = 13001;
-              security.secret_key = "test-secret-key-for-nix-check";
-              rendering = {
-                server_url = "http://127.0.0.1:18081/render";
-                callback_url = "http://127.0.0.1:13001";
-                renderer_token = "$__file{${testRendererTokenFile}}";
-              };
-              analytics = {
-                reporting_enabled = false;
-                check_for_updates = false;
-                check_for_plugin_updates = false;
-              };
-            }
-          );
-          legacyDatasourceYaml = pkgs.writeText "legacy-datasource.yaml" (
-            builtins.toJSON {
-              apiVersion = 1;
-              datasources = [
-                {
-                  name = "Prometheus";
-                  type = "prometheus";
-                  access = "proxy";
-                  url = "http://127.0.0.1:${toString self.nixosConfigurations.titan.config.services.monitoring.prometheusPort}";
-                  isDefault = true;
-                }
+        checks.grafana-provisioning =
+          let
+            testGrafana = monitoringTestSystem.config.services.grafana;
+            testImageRenderer = monitoringTestSystem.config.services.grafana-image-renderer;
+            testImageRendererPkg = monitoringTestSystem.pkgs.grafana-image-renderer;
+            testRendererTokenFile = pkgs.writeText "grafana-test-renderer-token" "test-renderer-token-for-nix-check";
+            testRendererCheckJson = pkgs.writeText "grafana-image-renderer-config-test.json" (
+              builtins.toJSON {
+                inherit (testImageRenderer) enable;
+                inherit (testImageRenderer) provisionGrafana;
+                serverAddr = testImageRenderer.settings.server.addr;
+                browserTimezone = testImageRenderer.settings.browser.timezone;
+                grafanaServerUrl = testGrafana.settings.rendering.server_url;
+                grafanaCallbackUrl = testGrafana.settings.rendering.callback_url;
+                grafanaRendererToken = testGrafana.settings.rendering.renderer_token;
+                rendererEnvFile =
+                  monitoringTestSystem.config.systemd.services.grafana-image-renderer.serviceConfig.EnvironmentFile;
+              }
+            );
+            settingsFormatIni = pkgs.formats.ini {
+              listToValue = lib.concatMapStringsSep " " (lib.generators.mkValueStringDefault { });
+              mkKeyValue = lib.generators.mkKeyValueDefault {
+                mkValueString = v: if v == null then "" else lib.generators.mkValueStringDefault { } v;
+              } "=";
+            };
+            testConfigIni = settingsFormatIni.generate "grafana-test-config.ini" (
+              lib.recursiveUpdate testGrafana.settings {
+                server.http_port = 13001;
+                security.secret_key = "test-secret-key-for-nix-check";
+                rendering = {
+                  server_url = "http://127.0.0.1:18081/render";
+                  callback_url = "http://127.0.0.1:13001";
+                  renderer_token = "$__file{${testRendererTokenFile}}";
+                };
+                analytics = {
+                  reporting_enabled = false;
+                  check_for_updates = false;
+                  check_for_plugin_updates = false;
+                };
+              }
+            );
+            legacyDatasourceYaml = pkgs.writeText "legacy-datasource.yaml" (
+              builtins.toJSON {
+                apiVersion = 1;
+                datasources = [
+                  {
+                    name = "Prometheus";
+                    type = "prometheus";
+                    access = "proxy";
+                    url = "http://127.0.0.1:${toString monitoringTestSystem.config.services.monitoring.prometheusPort}";
+                    isDefault = true;
+                  }
+                ];
+              }
+            );
+            legacyProv = pkgs.runCommand "grafana-legacy-provisioning" { } ''
+              mkdir -p $out/{alerting,dashboards,datasources,plugins}
+              ln -s ${legacyDatasourceYaml} $out/datasources/datasource.yaml
+            '';
+          in
+          pkgs.runCommand "grafana-provisioning-check"
+            {
+              nativeBuildInputs = [
+                pkgs.curl
+                pkgs.jq
               ];
             }
-          );
-          legacyProv = pkgs.runCommand "grafana-legacy-provisioning" { } ''
-            mkdir -p $out/{alerting,dashboards,datasources,plugins}
-            ln -s ${legacyDatasourceYaml} $out/datasources/datasource.yaml
-          '';
-        in
-        pkgs.runCommand "grafana-provisioning-check"
-          {
-            nativeBuildInputs = [
-              pkgs.curl
-              pkgs.jq
-            ];
-          }
-          ''
-            set -euo pipefail
+            ''
+              set -euo pipefail
 
-            jq -e '
-              .enable == true
-              and .provisionGrafana == true
-              and .serverAddr == "127.0.0.1:8081"
-              and .browserTimezone == "Europe/Zurich"
-              and .grafanaServerUrl == "http://127.0.0.1:8081/render"
-              and .grafanaCallbackUrl == "http://127.0.0.1:3001"
-              and .grafanaRendererToken == "$__file{/run/grafana-image-renderer-token/token}"
-              and .rendererEnvFile == "/run/grafana-image-renderer-token/env"
-            ' ${titanRendererCheckJson} >/dev/null
+              jq -e '
+                .enable == true
+                and .provisionGrafana == true
+                and .serverAddr == "127.0.0.1:8081"
+                and .browserTimezone == "Europe/Zurich"
+                and .grafanaServerUrl == "http://127.0.0.1:8081/render"
+                and .grafanaCallbackUrl == "http://127.0.0.1:3001"
+                and .grafanaRendererToken == "$__file{/run/grafana-image-renderer-token/token}"
+                and .rendererEnvFile == "/run/grafana-image-renderer-token/env"
+              ' ${testRendererCheckJson} >/dev/null
 
-            PID=""
-            RENDERER_PID=""
-            cleanup() {
-              if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
-                kill "$PID" 2>/dev/null || true
-                wait "$PID" 2>/dev/null || true
-              fi
               PID=""
-            }
-            cleanup_all() {
-              cleanup
-              if [ -n "$RENDERER_PID" ] && kill -0 "$RENDERER_PID" 2>/dev/null; then
-                kill "$RENDERER_PID" 2>/dev/null || true
-                wait "$RENDERER_PID" 2>/dev/null || true
-              fi
               RENDERER_PID=""
-            }
-            trap cleanup_all EXIT
+              cleanup() {
+                if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+                  kill "$PID" 2>/dev/null || true
+                  wait "$PID" 2>/dev/null || true
+                fi
+                PID=""
+              }
+              cleanup_all() {
+                cleanup
+                if [ -n "$RENDERER_PID" ] && kill -0 "$RENDERER_PID" 2>/dev/null; then
+                  kill "$RENDERER_PID" 2>/dev/null || true
+                  wait "$RENDERER_PID" 2>/dev/null || true
+                fi
+                RENDERER_PID=""
+              }
+              trap cleanup_all EXIT
 
-            run_grafana_and_check() {
-              local work_dir="$1"
-              local prov_dir="$2"
-              local expect_uid="$3"
-              local log_file="$work_dir/grafana.log"
+              run_grafana_and_check() {
+                local work_dir="$1"
+                local prov_dir="$2"
+                local expect_uid="$3"
+                local log_file="$work_dir/grafana.log"
 
-              mkdir -p "$work_dir"/{data,logs,plugins}
-              ln -sfn ${titanGrafana.package}/share/grafana/conf "$work_dir/conf"
+                mkdir -p "$work_dir"/{data,logs,plugins}
+                ln -sfn ${testGrafana.package}/share/grafana/conf "$work_dir/conf"
 
-              GF_PATHS_DATA="$work_dir/data" \
-              GF_PATHS_LOGS="$work_dir/logs" \
-              GF_PATHS_PLUGINS="$work_dir/plugins" \
-              GF_PATHS_PROVISIONING="$prov_dir" \
-              GF_DATABASE_PATH="$work_dir/data/grafana.db" \
-              GF_PLUGINS_PREINSTALL_DISABLED=true \
-                ${lib.getExe titanGrafana.package} server -homepath "$work_dir" -config ${testConfigIni} >"$log_file" 2>&1 &
-              PID=$!
+                GF_PATHS_DATA="$work_dir/data" \
+                GF_PATHS_LOGS="$work_dir/logs" \
+                GF_PATHS_PLUGINS="$work_dir/plugins" \
+                GF_PATHS_PROVISIONING="$prov_dir" \
+                GF_DATABASE_PATH="$work_dir/data/grafana.db" \
+                GF_PLUGINS_PREINSTALL_DISABLED=true \
+                  ${lib.getExe testGrafana.package} server -homepath "$work_dir" -config ${testConfigIni} >"$log_file" 2>&1 &
+                PID=$!
 
-              local ready=0
-              for _ in $(seq 1 60); do
-                if ! kill -0 "$PID" 2>/dev/null; then
-                  echo "Grafana exited prematurely! Log output:" >&2
+                local ready=0
+                for _ in $(seq 1 60); do
+                  if ! kill -0 "$PID" 2>/dev/null; then
+                    echo "Grafana exited prematurely! Log output:" >&2
+                    cat "$log_file" >&2
+                    exit 1
+                  fi
+                  if curl -sf http://127.0.0.1:13001/api/health >/dev/null 2>&1; then
+                    ready=1
+                    break
+                  fi
+                  sleep 0.5
+                done
+
+                if [ "$ready" -ne 1 ]; then
+                  echo "Timed out waiting for Grafana /api/health! Log output:" >&2
                   cat "$log_file" >&2
                   exit 1
                 fi
-                if curl -sf http://127.0.0.1:13001/api/health >/dev/null 2>&1; then
-                  ready=1
-                  break
-                fi
-                sleep 0.5
-              done
 
-              if [ "$ready" -ne 1 ]; then
-                echo "Timed out waiting for Grafana /api/health! Log output:" >&2
-                cat "$log_file" >&2
-                exit 1
-              fi
+                if [ -n "$expect_uid" ]; then
+                  local auth_args=(-H "Remote-User: testadmin" -H "Remote-Email: test@example.com" -H "Remote-Name: Test Admin")
 
-              if [ -n "$expect_uid" ]; then
-                local auth_args=(-H "Remote-User: testadmin" -H "Remote-Email: test@example.com" -H "Remote-Name: Test Admin")
+                  local role_json
+                  role_json="$(curl -sf "''${auth_args[@]}" http://127.0.0.1:13001/api/user/orgs)"
+                  local role
+                  role="$(echo "$role_json" | jq -r '.[0].role')"
+                  echo "Proxy auth org role: $role"
+                  if [ "$role" != "Admin" ]; then
+                    echo "Expected org role=Admin, got: $role (response: $role_json)" >&2
+                    cat "$log_file" >&2
+                    exit 1
+                  fi
 
-                local role_json
-                role_json="$(curl -sf "''${auth_args[@]}" http://127.0.0.1:13001/api/user/orgs)"
-                local role
-                role="$(echo "$role_json" | jq -r '.[0].role')"
-                echo "Proxy auth org role: $role"
-                if [ "$role" != "Admin" ]; then
-                  echo "Expected org role=Admin, got: $role (response: $role_json)" >&2
-                  cat "$log_file" >&2
-                  exit 1
-                fi
+                  local frontend_json
+                  frontend_json="$(curl -sf "''${auth_args[@]}" http://127.0.0.1:13001/api/frontend/settings)"
+                  if ! echo "$frontend_json" | jq -e '
+                    .rendererAvailable == true and ((.rendererVersion // "") | length > 0)
+                  ' >/dev/null; then
+                    echo "Expected Grafana /api/frontend/settings to report rendererAvailable=true and non-empty rendererVersion" >&2
+                    echo "$frontend_json" | jq '{rendererAvailable, rendererVersion}' >&2 || echo "$frontend_json" >&2
+                    cat "$log_file" >&2
+                    cat "$TMPDIR/renderer.log" >&2
+                    exit 1
+                  fi
 
-                local frontend_json
-                frontend_json="$(curl -sf "''${auth_args[@]}" http://127.0.0.1:13001/api/frontend/settings)"
-                if ! echo "$frontend_json" | jq -e '
-                  .rendererAvailable == true and ((.rendererVersion // "") | length > 0)
-                ' >/dev/null; then
-                  echo "Expected Grafana /api/frontend/settings to report rendererAvailable=true and non-empty rendererVersion" >&2
-                  echo "$frontend_json" | jq '{rendererAvailable, rendererVersion}' >&2 || echo "$frontend_json" >&2
-                  cat "$log_file" >&2
-                  cat "$TMPDIR/renderer.log" >&2
-                  exit 1
-                fi
+                  local ds_json
+                  ds_json="$(curl -sf "''${auth_args[@]}" http://127.0.0.1:13001/api/datasources)"
+                  local ds_uid
+                  ds_uid="$(echo "$ds_json" | jq -r '.[] | select(.name == "Prometheus") | .uid')"
+                  echo "Prometheus datasource UID: $ds_uid"
+                  if [ "$ds_uid" != "$expect_uid" ]; then
+                    echo "Expected Prometheus datasource UID=$expect_uid, got: $ds_uid" >&2
+                    echo "$ds_json" >&2
+                    exit 1
+                  fi
 
-                local ds_json
-                ds_json="$(curl -sf "''${auth_args[@]}" http://127.0.0.1:13001/api/datasources)"
-                local ds_uid
-                ds_uid="$(echo "$ds_json" | jq -r '.[] | select(.name == "Prometheus") | .uid')"
-                echo "Prometheus datasource UID: $ds_uid"
-                if [ "$ds_uid" != "$expect_uid" ]; then
-                  echo "Expected Prometheus datasource UID=$expect_uid, got: $ds_uid" >&2
-                  echo "$ds_json" >&2
-                  exit 1
-                fi
+                  local am_uid
+                  am_uid="$(echo "$ds_json" | jq -r '.[] | select(.name == "Alertmanager") | .uid')"
+                  echo "Alertmanager datasource UID: $am_uid"
+                  if [ "$am_uid" != "alertmanager" ]; then
+                    echo "Expected Alertmanager datasource UID=alertmanager, got: $am_uid" >&2
+                    echo "$ds_json" >&2
+                    exit 1
+                  fi
 
-                local am_uid
-                am_uid="$(echo "$ds_json" | jq -r '.[] | select(.name == "Alertmanager") | .uid')"
-                echo "Alertmanager datasource UID: $am_uid"
-                if [ "$am_uid" != "alertmanager" ]; then
-                  echo "Expected Alertmanager datasource UID=alertmanager, got: $am_uid" >&2
-                  echo "$ds_json" >&2
-                  exit 1
-                fi
-
-                local dash_json
-                dash_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/search?type=dash-db")"
-                local dash_count
-                dash_count="$(echo "$dash_json" | jq 'length')"
-                echo "Dashboard count: $dash_count"
-                if [ "$dash_count" -lt 11 ]; then
-                  echo "Expected at least 11 dashboards, got: $dash_count" >&2
-                  echo "$dash_json" >&2
-                  exit 1
-                fi
-
-                for uid in home alerts systemd processes hardware zfs wireguard cve prometheus; do
-                  if ! echo "$dash_json" | jq -e --arg uid "$uid" 'any(.[]; .uid == $uid)' >/dev/null; then
-                    echo "Missing expected dashboard UID: $uid" >&2
+                  local dash_json
+                  dash_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/search?type=dash-db")"
+                  local dash_count
+                  dash_count="$(echo "$dash_json" | jq 'length')"
+                  echo "Dashboard count: $dash_count"
+                  if [ "$dash_count" -lt 11 ]; then
+                    echo "Expected at least 11 dashboards, got: $dash_count" >&2
                     echo "$dash_json" >&2
                     exit 1
                   fi
-                  local cur_json
-                  cur_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/$uid")"
-                  if ! echo "$cur_json" | jq -e '
-                    (.dashboard.templating.list | length == 1
-                      and .[0].name == "instance"
-                      and .[0].label == "Host"
-                      and (.[0].regex | contains("(?<value>") and contains("(?<text>")))
-                    and (.dashboard.links | length == 9
-                      and all(.[]; .keepTime == true and .includeVars == true))
-                  ' >/dev/null; then
-                    echo "Dashboard $uid is missing expected Host variable or consistent keepTime/includeVars links" >&2
-                    echo "$cur_json" >&2
-                    exit 1
-                  fi
-                done
 
-                local home_json
-                home_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/home")"
-                if ! echo "$home_json" | jq -e '
-                  (.dashboard.links[0].url == "/d/home")
-                  and (.dashboard.links[1].url == "/d/alerts")
-                  and (.dashboard.links[2].url == "/d/systemd")
-                  and (.dashboard.links | any(.[]; (.url // "") | contains("ntfy.home.vorburger.ch")) | not)
-                ' >/dev/null; then
-                  echo "Unexpected top-bar links on home dashboard (expected Home, Alerts, Systemd and no ntfy)" >&2
-                  echo "$home_json" >&2
-                  exit 1
-                fi
-                if ! echo "$home_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 3) | .links |
-                  (length == 1 and .[0].url == "/d/alerts" and (.[0].targetBlank // false | not))
-                ' >/dev/null; then
-                  echo "Missing expected single /d/alerts link on home Firing Alerts panel id=3" >&2
-                  echo "$home_json" >&2
-                  exit 1
-                fi
-                if ! echo "$home_json" | jq -e '
-                  (.dashboard.panels | any(.[]; .type == "alertlist" or .id == 9) | not)
-                ' >/dev/null; then
-                  echo "Home dashboard should not contain an alertlist panel or panel id=9" >&2
-                  echo "$home_json" >&2
-                  exit 1
-                fi
-                if ! echo "$home_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 10) | .gridPos.y == 5
-                ' >/dev/null; then
-                  echo "Expected Compute & Network row id=10 on home dashboard at y=5" >&2
-                  echo "$home_json" >&2
-                  exit 1
-                fi
-                if ! echo "$home_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 12) | .fieldConfig.overrides |
-                  any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "A"
-                    and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
-                    and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
-                    and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash"))
-                ' >/dev/null; then
-                  echo "Home Memory Usage panel id=12 is missing dashed unfilled capacityLineOverride on refId A" >&2
-                  echo "$home_json" >&2
-                  exit 1
-                fi
-                for pid in 13 15 16; do
-                  if ! echo "$home_json" | jq -e --argjson pid "$pid" '
-                    .dashboard.panels[] | select(.id == $pid) |
-                    ((.fieldConfig.defaults.custom.axisLabel // "") | length > 0)
-                    and (.fieldConfig.overrides | any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
-                      and any(.properties[]; .id == "custom.transform" and .value == "negative-Y")))
-                    and (.targets[] | select(.refId == "B") | (.expr | startswith("-") | not))
+                  for uid in home alerts systemd processes hardware zfs wireguard cve prometheus; do
+                    if ! echo "$dash_json" | jq -e --arg uid "$uid" 'any(.[]; .uid == $uid)' >/dev/null; then
+                      echo "Missing expected dashboard UID: $uid" >&2
+                      echo "$dash_json" >&2
+                      exit 1
+                    fi
+                    local cur_json
+                    cur_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/$uid")"
+                    if ! echo "$cur_json" | jq -e '
+                      (.dashboard.templating.list | length == 1
+                        and .[0].name == "instance"
+                        and .[0].label == "Host"
+                        and (.[0].regex | contains("(?<value>") and contains("(?<text>")))
+                      and (.dashboard.links | length == 9
+                        and all(.[]; .keepTime == true and .includeVars == true))
+                    ' >/dev/null; then
+                      echo "Dashboard $uid is missing expected Host variable or consistent keepTime/includeVars links" >&2
+                      echo "$cur_json" >&2
+                      exit 1
+                    fi
+                  done
+
+                  local home_json
+                  home_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/home")"
+                  if ! echo "$home_json" | jq -e '
+                    (.dashboard.links[0].url == "/d/home")
+                    and (.dashboard.links[1].url == "/d/alerts")
+                    and (.dashboard.links[2].url == "/d/systemd")
+                    and (.dashboard.links | any(.[]; (.url // "") | contains("ntfy.home.vorburger.ch")) | not)
                   ' >/dev/null; then
-                    echo "Home bidirectional panel id=$pid is missing axisLabel, negative-Y override, or positive PromQL" >&2
+                    echo "Unexpected top-bar links on home dashboard (expected Home, Alerts, Systemd and no ntfy)" >&2
                     echo "$home_json" >&2
                     exit 1
                   fi
-                done
-                for pid in 18 19 20 21 22 23 24; do
-                  if ! echo "$home_json" | jq -e --argjson pid "$pid" 'any(.dashboard.panels[]; .id == $pid)' >/dev/null; then
-                    echo "Missing expected Uptime & Availability panel id=$pid on home dashboard" >&2
+                  if ! echo "$home_json" | jq -e '
+                    .dashboard.panels[] | select(.id == 3) | .links |
+                    (length == 1 and .[0].url == "/d/alerts" and (.[0].targetBlank // false | not))
+                  ' >/dev/null; then
+                    echo "Missing expected single /d/alerts link on home Firing Alerts panel id=3" >&2
                     echo "$home_json" >&2
                     exit 1
                   fi
-                done
-                if ! echo "$home_json" | jq -e '
-                  (.dashboard.panels[] | select(.id == 23) | .type == "timeseries" and .fieldConfig.defaults.custom.spanNulls == false)
-                  and (.dashboard.panels[] | select(.id == 24) | .type == "state-timeline" and .fieldConfig.defaults.custom.spanNulls == false)
-                ' >/dev/null; then
-                  echo "Home uptime panels id=23/24 do not match expected types or spanNulls=false" >&2
-                  echo "$home_json" >&2
-                  exit 1
-                fi
-
-                local alerts_json
-                alerts_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/alerts")"
-                if ! echo "$alerts_json" | jq -e '
-                  (.dashboard.time.from == "now-6h")
-                  and (.dashboard.links | any(.[]; (.url // "") | contains("ntfy.home.vorburger.ch")) | not)
-                ' >/dev/null; then
-                  echo "Unexpected time.from or top-bar links on alerts dashboard" >&2
-                  echo "$alerts_json" >&2
-                  exit 1
-                fi
-                if ! echo "$alerts_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 6) | .links |
-                  any(.[]; .url == "https://ntfy.home.vorburger.ch/alerts" and .targetBlank == true)
-                ' >/dev/null; then
-                  echo "Missing expected ntfy link on alerts Notifications Sent panel id=6" >&2
-                  echo "$alerts_json" >&2
-                  exit 1
-                fi
-                if ! echo "$alerts_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 11) |
-                  (.type == "alertlist"
-                    and .gridPos.h == 12
-                    and .options.datasource == "Prometheus"
-                    and .options.showInstances == true
-                    and .options.stateFilter.firing == true
-                    and .options.stateFilter.pending == true
-                    and (.links | any(.[]; .url == "https://ntfy.home.vorburger.ch/alerts" and .targetBlank == true)))
-                ' >/dev/null; then
-                  echo "Panel id=11 on alerts dashboard is not configured as expected tall alertlist with ntfy link" >&2
-                  echo "$alerts_json" >&2
-                  exit 1
-                fi
-                if ! echo "$alerts_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 22) |
-                  (.type == "timeseries"
-                    and .gridPos.y == 18
-                    and .fieldConfig.defaults.custom.spanNulls == false
-                    and .fieldConfig.defaults.custom.lineInterpolation == "stepAfter")
-                ' >/dev/null; then
-                  echo "Panel id=22 on alerts dashboard is not configured as expected stepped timeseries at y=18" >&2
-                  echo "$alerts_json" >&2
-                  exit 1
-                fi
-                if ! echo "$alerts_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 23) |
-                  (.type == "timeseries"
-                    and .gridPos.y == 18
-                    and .fieldConfig.defaults.custom.drawStyle == "bars")
-                ' >/dev/null; then
-                  echo "Panel id=23 on alerts dashboard is not configured as expected bars timeseries at y=18" >&2
-                  echo "$alerts_json" >&2
-                  exit 1
-                fi
-                if ! echo "$alerts_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 31) |
-                  (.type == "table" and .gridPos.y == 27)
-                ' >/dev/null; then
-                  echo "Panel id=31 on alerts dashboard is not configured as expected table at y=27" >&2
-                  echo "$alerts_json" >&2
-                  exit 1
-                fi
-                if ! echo "$alerts_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 21) |
-                  (.type == "state-timeline"
-                    and .gridPos.y == 38
-                    and .fieldConfig.defaults.custom.spanNulls == false
-                    and ((.transformations | map(select(.id == "renameByRegex")) | length) == 3))
-                ' >/dev/null; then
-                  echo "Panel id=21 on alerts dashboard is not configured as expected state-timeline at y=38 with renameByRegex transformations" >&2
-                  echo "$alerts_json" >&2
-                  exit 1
-                fi
-
-                local systemd_json
-                systemd_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/systemd")"
-                if ! echo "$systemd_json" | jq -e '
-                  (.dashboard.links | any(.[]; (.url // "") | contains("ntfy.home.vorburger.ch")) | not)
-                ' >/dev/null; then
-                  echo "Unexpected ntfy link in top bar on systemd dashboard" >&2
-                  echo "$systemd_json" >&2
-                  exit 1
-                fi
-                if ! echo "$systemd_json" | jq -e '
-                  (.dashboard.panels[] | select(.id == 5) |
-                    .title == "Failed Systemd Units" and .gridPos.h == 5)
-                  and (.dashboard.panels | any(.[]; .id == 8) | not)
-                  and (.dashboard.panels[] | select(.id == 10) | .type == "row")
-                  and (.dashboard.panels[] | select(.id == 11) | .targets[0].expr | contains("container_cpu_usage_seconds_total"))
-                  and (.dashboard.panels[] | select(.id == 12) | .targets[0].expr | contains("container_memory_working_set_bytes"))
-                  and (.dashboard.panels[] | select(.id == 13) | .targets[0].expr | contains("container_fs_writes_bytes_total"))
-                  and (.dashboard.panels[] | select(.id == 14) | .targets[0].expr | contains("container_fs_reads_bytes_total"))
-                  and (.dashboard.panels[] | select(.id == 15) | .targets[0].expr | contains("systemd_service_ip_ingress_bytes"))
-                  and (.dashboard.panels[] | select(.id == 16) | .targets[0].expr | contains("systemd_service_ip_egress_bytes"))
-                  and (.dashboard.panels[] | select(.id == 17) | .targets[0].expr | contains("container_pressure_io_waiting_seconds_total"))
-                  and (.dashboard.panels[] | select(.id == 18) | .targets[0].expr | contains("systemd_service_restart_total"))
-                  and (.dashboard.panels[] | select(.id == 19) | .type == "table")
-                ' >/dev/null; then
-                  echo "Systemd dashboard failed checks for Failed Systemd Units, removed panel 8, or Per-Service Resources panels 10-19" >&2
-                  echo "$systemd_json" >&2
-                  exit 1
-                fi
-
-                local processes_json
-                processes_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/processes")"
-                if ! echo "$processes_json" | jq -e '
-                  (.dashboard.panels[] | select(.id == 1) |
-                    (.targets[0].expr | contains("groupname!=\"systemd\""))
-                    and ((.description // "") | length > 0))
-                  and (.dashboard.panels[] | select(.id == 2) |
-                    (.targets[0].expr | contains("groupname!=\"systemd\""))
-                    and ((.description // "") | length > 0))
-                  and (.dashboard.panels[] | select(.id == 5) |
-                    (.targets[] | select(.refId == "A") | .expr | contains("groupname!=\"systemd\""))
-                    and (.targets[] | select(.refId == "B") | .expr | contains("groupname!=\"systemd\"")))
-                ' >/dev/null; then
-                  echo "Processes dashboard failed checks for groupname!=\"systemd\" filter or panel descriptions on I/O panels" >&2
-                  echo "$processes_json" >&2
-                  exit 1
-                fi
-
-                local hardware_json
-                hardware_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/hardware")"
-                if ! echo "$hardware_json" | jq -e '
-                  (.dashboard.panels[] | select(.id == 2) | (.targets | length == 2
-                    and (.[0].legendFormat == "Package")
-                    and (.[1].legendFormat == "Core Avg")))
-                  and (.dashboard.panels[] | select(.id == 7) | .fieldConfig.overrides |
-                    any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
+                  if ! echo "$home_json" | jq -e '
+                    (.dashboard.panels | any(.[]; .type == "alertlist" or .id == 9) | not)
+                  ' >/dev/null; then
+                    echo "Home dashboard should not contain an alertlist panel or panel id=9" >&2
+                    echo "$home_json" >&2
+                    exit 1
+                  fi
+                  if ! echo "$home_json" | jq -e '
+                    .dashboard.panels[] | select(.id == 10) | .gridPos.y == 5
+                  ' >/dev/null; then
+                    echo "Expected Compute & Network row id=10 on home dashboard at y=5" >&2
+                    echo "$home_json" >&2
+                    exit 1
+                  fi
+                  if ! echo "$home_json" | jq -e '
+                    .dashboard.panels[] | select(.id == 12) | .fieldConfig.overrides |
+                    any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "A"
                       and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
                       and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
-                      and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash")))
-                  and (.dashboard.panels[] | select(.id == 9) | (.description // "") | length > 0)
-                  and (.dashboard.panels[] | select(.id == 10) | .targets[0].expr |
-                    (contains("node_hwmon_freq_freq_mhz") and (contains("node_hwmon_sensor_label") | not)))
-                ' >/dev/null; then
-                  echo "Hardware dashboard failed checks for CPU Temps, VRAM capacity line, Fan description, or GPU Clocks query" >&2
-                  echo "$hardware_json" >&2
-                  exit 1
-                fi
+                      and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash"))
+                  ' >/dev/null; then
+                    echo "Home Memory Usage panel id=12 is missing dashed unfilled capacityLineOverride on refId A" >&2
+                    echo "$home_json" >&2
+                    exit 1
+                  fi
+                  for pid in 13 15 16; do
+                    if ! echo "$home_json" | jq -e --argjson pid "$pid" '
+                      .dashboard.panels[] | select(.id == $pid) |
+                      ((.fieldConfig.defaults.custom.axisLabel // "") | length > 0)
+                      and (.fieldConfig.overrides | any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
+                        and any(.properties[]; .id == "custom.transform" and .value == "negative-Y")))
+                      and (.targets[] | select(.refId == "B") | (.expr | startswith("-") | not))
+                    ' >/dev/null; then
+                      echo "Home bidirectional panel id=$pid is missing axisLabel, negative-Y override, or positive PromQL" >&2
+                      echo "$home_json" >&2
+                      exit 1
+                    fi
+                  done
+                  for pid in 18 19 20 21 22 23 24; do
+                    if ! echo "$home_json" | jq -e --argjson pid "$pid" 'any(.dashboard.panels[]; .id == $pid)' >/dev/null; then
+                      echo "Missing expected Uptime & Availability panel id=$pid on home dashboard" >&2
+                      echo "$home_json" >&2
+                      exit 1
+                    fi
+                  done
+                  if ! echo "$home_json" | jq -e '
+                    (.dashboard.panels[] | select(.id == 23) | .type == "timeseries" and .fieldConfig.defaults.custom.spanNulls == false)
+                    and (.dashboard.panels[] | select(.id == 24) | .type == "state-timeline" and .fieldConfig.defaults.custom.spanNulls == false)
+                  ' >/dev/null; then
+                    echo "Home uptime panels id=23/24 do not match expected types or spanNulls=false" >&2
+                    echo "$home_json" >&2
+                    exit 1
+                  fi
 
-                local zfs_json
-                zfs_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/zfs")"
-                if ! echo "$zfs_json" | jq -e '
-                  (.dashboard.panels[] | select(.id == 6) | .fieldConfig.overrides |
-                    any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
+                  local alerts_json
+                  alerts_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/alerts")"
+                  if ! echo "$alerts_json" | jq -e '
+                    (.dashboard.time.from == "now-6h")
+                    and (.dashboard.links | any(.[]; (.url // "") | contains("ntfy.home.vorburger.ch")) | not)
+                  ' >/dev/null; then
+                    echo "Unexpected time.from or top-bar links on alerts dashboard" >&2
+                    echo "$alerts_json" >&2
+                    exit 1
+                  fi
+                  if ! echo "$alerts_json" | jq -e '
+                    .dashboard.panels[] | select(.id == 6) | .links |
+                    any(.[]; .url == "https://ntfy.home.vorburger.ch/alerts" and .targetBlank == true)
+                  ' >/dev/null; then
+                    echo "Missing expected ntfy link on alerts Notifications Sent panel id=6" >&2
+                    echo "$alerts_json" >&2
+                    exit 1
+                  fi
+                  if ! echo "$alerts_json" | jq -e '
+                    .dashboard.panels[] | select(.id == 11) |
+                    (.type == "alertlist"
+                      and .gridPos.h == 12
+                      and .options.datasource == "Prometheus"
+                      and .options.showInstances == true
+                      and .options.stateFilter.firing == true
+                      and .options.stateFilter.pending == true
+                      and (.links | any(.[]; .url == "https://ntfy.home.vorburger.ch/alerts" and .targetBlank == true)))
+                  ' >/dev/null; then
+                    echo "Panel id=11 on alerts dashboard is not configured as expected tall alertlist with ntfy link" >&2
+                    echo "$alerts_json" >&2
+                    exit 1
+                  fi
+                  if ! echo "$alerts_json" | jq -e '
+                    .dashboard.panels[] | select(.id == 22) |
+                    (.type == "timeseries"
+                      and .gridPos.y == 18
+                      and .fieldConfig.defaults.custom.spanNulls == false
+                      and .fieldConfig.defaults.custom.lineInterpolation == "stepAfter")
+                  ' >/dev/null; then
+                    echo "Panel id=22 on alerts dashboard is not configured as expected stepped timeseries at y=18" >&2
+                    echo "$alerts_json" >&2
+                    exit 1
+                  fi
+                  if ! echo "$alerts_json" | jq -e '
+                    .dashboard.panels[] | select(.id == 23) |
+                    (.type == "timeseries"
+                      and .gridPos.y == 18
+                      and .fieldConfig.defaults.custom.drawStyle == "bars")
+                  ' >/dev/null; then
+                    echo "Panel id=23 on alerts dashboard is not configured as expected bars timeseries at y=18" >&2
+                    echo "$alerts_json" >&2
+                    exit 1
+                  fi
+                  if ! echo "$alerts_json" | jq -e '
+                    .dashboard.panels[] | select(.id == 31) |
+                    (.type == "table" and .gridPos.y == 27)
+                  ' >/dev/null; then
+                    echo "Panel id=31 on alerts dashboard is not configured as expected table at y=27" >&2
+                    echo "$alerts_json" >&2
+                    exit 1
+                  fi
+                  if ! echo "$alerts_json" | jq -e '
+                    .dashboard.panels[] | select(.id == 21) |
+                    (.type == "state-timeline"
+                      and .gridPos.y == 38
+                      and .fieldConfig.defaults.custom.spanNulls == false
+                      and ((.transformations | map(select(.id == "renameByRegex")) | length) == 3))
+                  ' >/dev/null; then
+                    echo "Panel id=21 on alerts dashboard is not configured as expected state-timeline at y=38 with renameByRegex transformations" >&2
+                    echo "$alerts_json" >&2
+                    exit 1
+                  fi
+
+                  local systemd_json
+                  systemd_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/systemd")"
+                  if ! echo "$systemd_json" | jq -e '
+                    (.dashboard.links | any(.[]; (.url // "") | contains("ntfy.home.vorburger.ch")) | not)
+                  ' >/dev/null; then
+                    echo "Unexpected ntfy link in top bar on systemd dashboard" >&2
+                    echo "$systemd_json" >&2
+                    exit 1
+                  fi
+                  if ! echo "$systemd_json" | jq -e '
+                    (.dashboard.panels[] | select(.id == 5) |
+                      .title == "Failed Systemd Units" and .gridPos.h == 5)
+                    and (.dashboard.panels | any(.[]; .id == 8) | not)
+                    and (.dashboard.panels[] | select(.id == 10) | .type == "row")
+                    and (.dashboard.panels[] | select(.id == 11) | .targets[0].expr | contains("container_cpu_usage_seconds_total"))
+                    and (.dashboard.panels[] | select(.id == 12) | .targets[0].expr | contains("container_memory_working_set_bytes"))
+                    and (.dashboard.panels[] | select(.id == 13) | .targets[0].expr | contains("container_fs_writes_bytes_total"))
+                    and (.dashboard.panels[] | select(.id == 14) | .targets[0].expr | contains("container_fs_reads_bytes_total"))
+                    and (.dashboard.panels[] | select(.id == 15) | .targets[0].expr | contains("systemd_service_ip_ingress_bytes"))
+                    and (.dashboard.panels[] | select(.id == 16) | .targets[0].expr | contains("systemd_service_ip_egress_bytes"))
+                    and (.dashboard.panels[] | select(.id == 17) | .targets[0].expr | contains("container_pressure_io_waiting_seconds_total"))
+                    and (.dashboard.panels[] | select(.id == 18) | .targets[0].expr | contains("systemd_service_restart_total"))
+                    and (.dashboard.panels[] | select(.id == 19) | .type == "table")
+                  ' >/dev/null; then
+                    echo "Systemd dashboard failed checks for Failed Systemd Units, removed panel 8, or Per-Service Resources panels 10-19" >&2
+                    echo "$systemd_json" >&2
+                    exit 1
+                  fi
+
+                  local processes_json
+                  processes_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/processes")"
+                  if ! echo "$processes_json" | jq -e '
+                    (.dashboard.panels[] | select(.id == 1) |
+                      (.targets[0].expr | contains("groupname!=\"systemd\""))
+                      and ((.description // "") | length > 0))
+                    and (.dashboard.panels[] | select(.id == 2) |
+                      (.targets[0].expr | contains("groupname!=\"systemd\""))
+                      and ((.description // "") | length > 0))
+                    and (.dashboard.panels[] | select(.id == 5) |
+                      (.targets[] | select(.refId == "A") | .expr | contains("groupname!=\"systemd\""))
+                      and (.targets[] | select(.refId == "B") | .expr | contains("groupname!=\"systemd\"")))
+                  ' >/dev/null; then
+                    echo "Processes dashboard failed checks for groupname!=\"systemd\" filter or panel descriptions on I/O panels" >&2
+                    echo "$processes_json" >&2
+                    exit 1
+                  fi
+
+                  local hardware_json
+                  hardware_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/hardware")"
+                  if ! echo "$hardware_json" | jq -e '
+                    (.dashboard.panels[] | select(.id == 2) | (.targets | length == 2
+                      and (.[0].legendFormat == "Package")
+                      and (.[1].legendFormat == "Core Avg")))
+                    and (.dashboard.panels[] | select(.id == 7) | .fieldConfig.overrides |
+                      any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
+                        and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
+                        and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
+                        and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash")))
+                    and (.dashboard.panels[] | select(.id == 9) | (.description // "") | length > 0)
+                    and (.dashboard.panels[] | select(.id == 10) | .targets[0].expr |
+                      (contains("node_hwmon_freq_freq_mhz") and (contains("node_hwmon_sensor_label") | not)))
+                  ' >/dev/null; then
+                    echo "Hardware dashboard failed checks for CPU Temps, VRAM capacity line, Fan description, or GPU Clocks query" >&2
+                    echo "$hardware_json" >&2
+                    exit 1
+                  fi
+
+                  local zfs_json
+                  zfs_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/zfs")"
+                  if ! echo "$zfs_json" | jq -e '
+                    (.dashboard.panels[] | select(.id == 6) | .fieldConfig.overrides |
+                      any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
+                        and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
+                        and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
+                        and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash")))
+                    and (.dashboard.panels[] | select(.id == 8) |
+                      (.targets | any(.[]; .expr | contains("Current_Pending_Sector")))
+                      and (.targets | any(.[]; .expr | contains("smartctl_device_self_test_log_error_count"))))
+                    and (.dashboard.panels[] | select(.id == 9) |
+                      .type == "table" and (.targets | any(.[]; .expr | contains("zfs_vdev_errors"))))
+                    and (.dashboard.panels[] | select(.id == 10) |
+                      .type == "stat" and (.targets | any(.[]; .expr | contains("zfs_pool_scrub_end_timestamp_seconds"))))
+                  ' >/dev/null; then
+                    echo "ZFS dashboard failed checks for ARC capacityLineOverride, SMART panel 8 queries, Vdev Errors panel 9, or Last Scrub Age panel 10" >&2
+                    echo "$zfs_json" >&2
+                    exit 1
+                  fi
+
+                  local prom_json
+                  prom_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/prometheus")"
+                  if ! echo "$prom_json" | jq -e '
+                    .dashboard.panels[] | select(.id == 11) | .fieldConfig.overrides |
+                    any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "D"
                       and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
                       and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
-                      and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash")))
-                  and (.dashboard.panels[] | select(.id == 8) |
-                    (.targets | any(.[]; .expr | contains("Current_Pending_Sector")))
-                    and (.targets | any(.[]; .expr | contains("smartctl_device_self_test_log_error_count"))))
-                  and (.dashboard.panels[] | select(.id == 9) |
-                    .type == "table" and (.targets | any(.[]; .expr | contains("zfs_vdev_errors"))))
-                  and (.dashboard.panels[] | select(.id == 10) |
-                    .type == "stat" and (.targets | any(.[]; .expr | contains("zfs_pool_scrub_end_timestamp_seconds"))))
-                ' >/dev/null; then
-                  echo "ZFS dashboard failed checks for ARC capacityLineOverride, SMART panel 8 queries, Vdev Errors panel 9, or Last Scrub Age panel 10" >&2
-                  echo "$zfs_json" >&2
-                  exit 1
+                      and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash"))
+                  ' >/dev/null; then
+                    echo "Prometheus TSDB panel id=11 is missing dashed unfilled capacityLineOverride on refId D" >&2
+                    echo "$prom_json" >&2
+                    exit 1
+                  fi
                 fi
 
-                local prom_json
-                prom_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/prometheus")"
-                if ! echo "$prom_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 11) | .fieldConfig.overrides |
-                  any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "D"
-                    and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
-                    and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
-                    and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash"))
-                ' >/dev/null; then
-                  echo "Prometheus TSDB panel id=11 is missing dashed unfilled capacityLineOverride on refId D" >&2
-                  echo "$prom_json" >&2
+                cleanup
+              }
+
+              echo "=== Starting grafana-image-renderer (mock browser) ==="
+              TEST_RENDERER_TOKEN="$(cat ${testRendererTokenFile})"
+              AUTH_TOKEN="$TEST_RENDERER_TOKEN" \
+                ${lib.getExe testImageRendererPkg} server \
+                  --server.addr 127.0.0.1:18081 \
+                  --browser.path /bin/true \
+                  >"$TMPDIR/renderer.log" 2>&1 &
+              RENDERER_PID=$!
+
+              renderer_ready=0
+              for _ in $(seq 1 30); do
+                if ! kill -0 "$RENDERER_PID" 2>/dev/null; then
+                  echo "grafana-image-renderer exited prematurely! Log output:" >&2
+                  cat "$TMPDIR/renderer.log" >&2
                   exit 1
                 fi
-              fi
-
-              cleanup
-            }
-
-            echo "=== Starting grafana-image-renderer (mock browser) ==="
-            TEST_RENDERER_TOKEN="$(cat ${testRendererTokenFile})"
-            AUTH_TOKEN="$TEST_RENDERER_TOKEN" \
-              ${lib.getExe titanImageRendererPkg} server \
-                --server.addr 127.0.0.1:18081 \
-                --browser.path /bin/true \
-                >"$TMPDIR/renderer.log" 2>&1 &
-            RENDERER_PID=$!
-
-            renderer_ready=0
-            for _ in $(seq 1 30); do
-              if ! kill -0 "$RENDERER_PID" 2>/dev/null; then
-                echo "grafana-image-renderer exited prematurely! Log output:" >&2
+                if curl -sf http://127.0.0.1:18081/healthz >/dev/null 2>&1; then
+                  renderer_ready=1
+                  break
+                fi
+                sleep 0.2
+              done
+              if [ "$renderer_ready" -ne 1 ]; then
+                echo "Timed out waiting for grafana-image-renderer /healthz! Log output:" >&2
                 cat "$TMPDIR/renderer.log" >&2
                 exit 1
               fi
-              if curl -sf http://127.0.0.1:18081/healthz >/dev/null 2>&1; then
-                renderer_ready=1
-                break
+              curl -sf http://127.0.0.1:18081/render/version \
+                | jq -e '(.version // "") | length > 0' >/dev/null
+              unauth_status="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Auth-Token: -" "http://127.0.0.1:18081/render?url=http://127.0.0.1:1")"
+              if [ "$unauth_status" != "401" ]; then
+                echo "Expected /render with default '-' token to return 401, got: $unauth_status" >&2
+                exit 1
               fi
-              sleep 0.2
-            done
-            if [ "$renderer_ready" -ne 1 ]; then
-              echo "Timed out waiting for grafana-image-renderer /healthz! Log output:" >&2
-              cat "$TMPDIR/renderer.log" >&2
-              exit 1
-            fi
-            curl -sf http://127.0.0.1:18081/render/version \
-              | jq -e '(.version // "") | length > 0' >/dev/null
-            unauth_status="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Auth-Token: -" "http://127.0.0.1:18081/render?url=http://127.0.0.1:1")"
-            if [ "$unauth_status" != "401" ]; then
-              echo "Expected /render with default '-' token to return 401, got: $unauth_status" >&2
-              exit 1
-            fi
-            auth_status="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Auth-Token: $TEST_RENDERER_TOKEN" "http://127.0.0.1:18081/render")"
-            if [ "$auth_status" != "400" ]; then
-              echo "Expected /render with valid token and missing url to return 400, got: $auth_status" >&2
-              exit 1
-            fi
+              auth_status="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Auth-Token: $TEST_RENDERER_TOKEN" "http://127.0.0.1:18081/render")"
+              if [ "$auth_status" != "400" ]; then
+                echo "Expected /render with valid token and missing url to return 400, got: $auth_status" >&2
+                exit 1
+              fi
 
-            echo "=== Test 1: Fresh DB provisioning ==="
-            run_grafana_and_check "$TMPDIR/fresh" "${titanGrafana.settings.paths.provisioning}" "prometheus"
+              echo "=== Test 1: Fresh DB provisioning ==="
+              run_grafana_and_check "$TMPDIR/fresh" "${testGrafana.settings.paths.provisioning}" "prometheus"
 
-            echo "=== Test 2: Upgrade from legacy UID-less Prometheus datasource ==="
-            run_grafana_and_check "$TMPDIR/upgrade" "${legacyProv}" ""
-            run_grafana_and_check "$TMPDIR/upgrade" "${titanGrafana.settings.paths.provisioning}" "prometheus"
+              echo "=== Test 2: Upgrade from legacy UID-less Prometheus datasource ==="
+              run_grafana_and_check "$TMPDIR/upgrade" "${legacyProv}" ""
+              run_grafana_and_check "$TMPDIR/upgrade" "${testGrafana.settings.paths.provisioning}" "prometheus"
 
-            echo "OK: fresh and legacy-upgrade Grafana provisioning checks passed" > $out
-          '';
-    };
+              echo "OK: fresh and legacy-upgrade Grafana provisioning checks passed" > $out
+            '';
+      }
+    );
 }
