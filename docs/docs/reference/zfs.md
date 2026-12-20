@@ -391,7 +391,12 @@ TODO How to backup to Google Drive? https://github.com/someone1/zfsbackup-go,
 
 ## Monitoring
 
-ZFS pool health and capacity metrics are collected via [`zfs_exporter`](https://github.com/pdf/zfs_exporter) (`services.prometheus.exporters.zfs`, automatically enabled when `services.zfs-extra.enable = true`), alongside ZFS ARC metrics from `node_exporter`, with Prometheus alerts and a Grafana **ZFS & Storage** dashboard; see [monitoring.md](monitoring.md).
+ZFS monitoring and alerting are routed uniformly through Prometheus → Alertmanager → `ntfy` (see [monitoring.md](monitoring.md)):
+
+- [`zfs_exporter`](https://github.com/pdf/zfs_exporter) (`services.prometheus.exporters.zfs`, port `9134`, enabled automatically when `services.zfs-extra.enable = true`) exports pool health, read-only status, and capacity metrics (and triggers `ZfsPoolUnhealthy`, `ZfsPoolNotImported`, `ZfsPoolReadOnly`, and `ZfsPoolSpace*` alerts).
+- `prometheus-zfs-status` (`modules/services/_zfs-status.py`, via `node_exporter` textfile collector) parses `zpool status -j --json-int` every 60s to export per-vdev `READ`/`WRITE`/`CKSUM` error counts, leaf vdev states, pool known `error_count`, and scrub errors/timestamps (powering `ZfsPoolDataErrors`, `ZfsVdevErrors`, `ZfsScrubErrors`, and `ZfsScrubStale`).
+- ZFS ARC metrics come from `node_exporter` and are displayed on the Grafana **ZFS & Storage** (`/d/zfs`) dashboard alongside per-vdev errors, scrub age, and SMART disk health.
+- OpenZFS ZED keeps `ZED_SCRUB_AFTER_RESILVER = true` while disabling legacy `root` email notifications so all alerts stay in one pipeline.
 
 ## Deduplication
 

@@ -52,10 +52,8 @@ in
                 };
 
                 zed.settings = {
-                  # TODO Enable Mail service...
-                  ZED_EMAIL_ADDR = [ "root" ];
-                  ZED_NOTIFY_VERBOSE = true;
-
+                  # ZFS alerting is handled uniformly via Prometheus + Alertmanager -> ntfy
+                  # (see modules/services/_monitoring-alerts.nix).
                   # NAS only: ZED_USE_ENCLOSURE_LEDS = true;
                   ZED_SCRUB_AFTER_RESILVER = true;
                 };

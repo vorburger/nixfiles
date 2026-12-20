@@ -951,13 +951,20 @@ in
                 local zfs_json
                 zfs_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/zfs")"
                 if ! echo "$zfs_json" | jq -e '
-                  .dashboard.panels[] | select(.id == 6) | .fieldConfig.overrides |
-                  any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
-                    and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
-                    and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
-                    and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash"))
+                  (.dashboard.panels[] | select(.id == 6) | .fieldConfig.overrides |
+                    any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
+                      and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
+                      and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
+                      and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash")))
+                  and (.dashboard.panels[] | select(.id == 8) |
+                    (.targets | any(.[]; .expr | contains("Current_Pending_Sector")))
+                    and (.targets | any(.[]; .expr | contains("smartctl_device_self_test_log_error_count"))))
+                  and (.dashboard.panels[] | select(.id == 9) |
+                    .type == "table" and (.targets | any(.[]; .expr | contains("zfs_vdev_errors"))))
+                  and (.dashboard.panels[] | select(.id == 10) |
+                    .type == "stat" and (.targets | any(.[]; .expr | contains("zfs_pool_scrub_end_timestamp_seconds"))))
                 ' >/dev/null; then
-                  echo "ZFS ARC Size panel id=6 is missing dashed unfilled capacityLineOverride on refId B" >&2
+                  echo "ZFS dashboard failed checks for ARC capacityLineOverride, SMART panel 8 queries, Vdev Errors panel 9, or Last Scrub Age panel 10" >&2
                   echo "$zfs_json" >&2
                   exit 1
                 fi

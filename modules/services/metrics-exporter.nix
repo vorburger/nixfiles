@@ -145,6 +145,13 @@ in
               group = "prometheus-textfile";
               description = "Prometheus systemd unit health textfile collector";
             };
+          }
+          // lib.optionalAttrs selfCfg.enableZfs {
+            zfs-status = {
+              isSystemUser = true;
+              group = "prometheus-textfile";
+              description = "Prometheus ZFS zpool status textfile collector";
+            };
           };
 
         # Reading /proc/<pid>/io across all services requires CAP_DAC_READ_SEARCH and CAP_SYS_PTRACE.
@@ -184,6 +191,36 @@ in
               ProtectControlGroups = true;
               ReadWritePaths = [ selfCfg.textfileDir ];
               RestrictAddressFamilies = [ "AF_UNIX" ];
+            };
+          };
+
+          prometheus-zfs-status = lib.mkIf selfCfg.enableZfs {
+            description = "Export ZFS vdev error and scrub metrics to Prometheus textfile collector";
+            wantedBy = [ "multi-user.target" ];
+            after = [ "systemd-tmpfiles-setup.service" ];
+            serviceConfig = {
+              Type = "simple";
+              User = "zfs-status";
+              Group = "prometheus-textfile";
+              ExecStart = "${lib.getExe pkgs.python3} ${./_zfs-status.py} --output ${selfCfg.textfileDir}/zfs-status.prom --interval 60 --zpool ${config.boot.zfs.package}/bin/zpool";
+              Restart = "always";
+              RestartSec = "5s";
+              UMask = "0022";
+              NoNewPrivileges = true;
+              ProtectSystem = "strict";
+              ProtectHome = true;
+              PrivateTmp = true;
+              PrivateDevices = false;
+              DevicePolicy = "closed";
+              DeviceAllow = [ "/dev/zfs rw" ];
+              ProtectKernelTunables = true;
+              ProtectKernelModules = true;
+              ProtectControlGroups = true;
+              ReadWritePaths = [ selfCfg.textfileDir ];
+              RestrictAddressFamilies = [
+                "AF_UNIX"
+                "AF_NETLINK"
+              ];
             };
           };
         };
@@ -350,6 +387,206 @@ in
                 raise SystemExit(1)
             EOF
             echo "OK: systemd-unit-health py_compile and unit tests passed" > $out
+          '';
+
+      checks.zfs-status =
+        pkgs.runCommand "zfs-status-check"
+          {
+            nativeBuildInputs = [ pkgs.python3 ];
+          }
+          ''
+            set -euo pipefail
+            python3 -m py_compile ${./_zfs-status.py}
+            python3 - <<'EOF'
+            import importlib.util
+            import unittest
+
+            spec = importlib.util.spec_from_file_location(
+                "zfs_status",
+                "${./_zfs-status.py}",
+            )
+            mod = importlib.util.module_from_spec(spec)
+            assert spec.loader is not None
+            spec.loader.exec_module(mod)
+
+
+            class TestZfsStatus(unittest.TestCase):
+                def test_empty_pools(self):
+                    metrics = mod.format_prometheus_metrics({"pools": {}}, 1700000000.9)
+                    self.assertIn("# TYPE zfs_pool_error_count gauge", metrics)
+                    self.assertIn("# TYPE zfs_vdev_errors gauge", metrics)
+                    self.assertIn(
+                        "zfs_status_last_scrape_timestamp_seconds 1700000000", metrics
+                    )
+                    self.assertNotIn("zfs_pool_error_count{", metrics)
+                    self.assertNotIn("zfs_vdev_errors{", metrics)
+
+                def test_healthy_mirror_and_completed_scrub(self):
+                    data = {
+                        "pools": {
+                            "bardioc": {
+                                "name": "bardioc",
+                                "state": "ONLINE",
+                                "error_count": 0,
+                                "scan_stats": {
+                                    "function": "scrub",
+                                    "state": "FINISHED",
+                                    "end_time": 1700000123,
+                                    "errors": 0,
+                                },
+                                "vdevs": {
+                                    "bardioc": {
+                                        "name": "bardioc",
+                                        "vdev_type": "root",
+                                        "state": "ONLINE",
+                                        "read_errors": 0,
+                                        "write_errors": 0,
+                                        "checksum_errors": 0,
+                                        "vdevs": {
+                                            "mirror-0": {
+                                                "name": "mirror-0",
+                                                "vdev_type": "mirror",
+                                                "state": "ONLINE",
+                                                "read_errors": 0,
+                                                "write_errors": 0,
+                                                "checksum_errors": 0,
+                                                "vdevs": {
+                                                    "disk-a": {
+                                                        "name": "disk-a",
+                                                        "vdev_type": "disk",
+                                                        "state": "ONLINE",
+                                                        "read_errors": 0,
+                                                        "write_errors": 0,
+                                                        "checksum_errors": 0,
+                                                    },
+                                                    "disk-b": {
+                                                        "name": "disk-b",
+                                                        "vdev_type": "disk",
+                                                        "state": "ONLINE",
+                                                        "read_errors": 0,
+                                                        "write_errors": 0,
+                                                        "checksum_errors": 0,
+                                                    },
+                                                },
+                                            }
+                                        },
+                                    }
+                                },
+                            }
+                        }
+                    }
+                    metrics = mod.format_prometheus_metrics(data, 1700000200)
+                    self.assertIn('zfs_pool_error_count{pool="bardioc"} 0', metrics)
+                    self.assertIn('zfs_pool_scrub_in_progress{pool="bardioc"} 0', metrics)
+                    self.assertIn('zfs_pool_scrub_errors{pool="bardioc"} 0', metrics)
+                    self.assertIn(
+                        'zfs_pool_scrub_end_timestamp_seconds{pool="bardioc"} 1700000123',
+                        metrics,
+                    )
+                    self.assertIn(
+                        'zfs_vdev_errors{pool="bardioc",vdev="disk-a",vdev_type="disk",error_type="read"} 0',
+                        metrics,
+                    )
+                    self.assertIn(
+                        'zfs_vdev_state{pool="bardioc",vdev="disk-b",vdev_type="disk",state="ONLINE"} 1',
+                        metrics,
+                    )
+                    self.assertNotIn('vdev="bardioc"', metrics)
+                    self.assertNotIn('vdev="mirror-0"', metrics)
+
+                def test_leaf_vdev_errors_int_and_string(self):
+                    data = {
+                        "pools": {
+                            "bardioc": {
+                                "name": "bardioc",
+                                "error_count": "2",
+                                "scan_stats": {
+                                    "function": "scrub",
+                                    "state": "FINISHED",
+                                    "end_time": "1700000555",
+                                    "errors": "1",
+                                },
+                                "vdevs": {
+                                    "bardioc": {
+                                        "name": "bardioc",
+                                        "vdev_type": "root",
+                                        "state": "DEGRADED",
+                                        "vdevs": {
+                                            "disk-a": {
+                                                "name": "disk-a",
+                                                "vdev_type": "disk",
+                                                "state": "DEGRADED",
+                                                "read_errors": 3,
+                                                "write_errors": "4",
+                                                "checksum_errors": 5,
+                                            }
+                                        },
+                                    }
+                                },
+                            }
+                        }
+                    }
+                    metrics = mod.format_prometheus_metrics(data, 1700000600)
+                    self.assertIn('zfs_pool_error_count{pool="bardioc"} 2', metrics)
+                    self.assertIn('zfs_pool_scrub_errors{pool="bardioc"} 1', metrics)
+                    self.assertIn(
+                        'zfs_vdev_errors{pool="bardioc",vdev="disk-a",vdev_type="disk",error_type="read"} 3',
+                        metrics,
+                    )
+                    self.assertIn(
+                        'zfs_vdev_errors{pool="bardioc",vdev="disk-a",vdev_type="disk",error_type="write"} 4',
+                        metrics,
+                    )
+                    self.assertIn(
+                        'zfs_vdev_errors{pool="bardioc",vdev="disk-a",vdev_type="disk",error_type="checksum"} 5',
+                        metrics,
+                    )
+                    self.assertIn(
+                        'zfs_vdev_state{pool="bardioc",vdev="disk-a",vdev_type="disk",state="DEGRADED"} 1',
+                        metrics,
+                    )
+
+                def test_active_scrub_omits_end_timestamp(self):
+                    data = {
+                        "pools": {
+                            "bardioc": {
+                                "name": "bardioc",
+                                "error_count": 0,
+                                "scan_stats": {
+                                    "function": "scrub",
+                                    "state": "SCANNING",
+                                    "end_time": 0,
+                                    "errors": 0,
+                                },
+                                "vdevs": {},
+                            }
+                        }
+                    }
+                    metrics = mod.format_prometheus_metrics(data, 1700000700)
+                    self.assertIn('zfs_pool_scrub_in_progress{pool="bardioc"} 1', metrics)
+                    self.assertIn('zfs_pool_scrub_errors{pool="bardioc"} 0', metrics)
+                    self.assertNotIn("zfs_pool_scrub_end_timestamp_seconds{", metrics)
+
+                def test_label_escaping(self):
+                    data = {
+                        "pools": {
+                            'p\\1"x\n': {
+                                "name": 'p\\1"x\n',
+                                "error_count": 0,
+                                "vdevs": {},
+                            }
+                        }
+                    }
+                    metrics = mod.format_prometheus_metrics(data, 1700000800)
+                    self.assertIn(r'zfs_pool_error_count{pool="p\\1\"x\n"} 0', metrics)
+
+
+            suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestZfsStatus)
+            result = unittest.TextTestRunner(verbosity=2).run(suite)
+            if not result.wasSuccessful():
+                raise SystemExit(1)
+            EOF
+            echo "OK: zfs-status py_compile and unit tests passed" > $out
           '';
     };
 }

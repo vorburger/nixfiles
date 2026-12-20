@@ -72,8 +72,16 @@ or:
 
 ## `smartd`
 
-TODO [`services.smartd.*`](https://search.nixos.org/options?channel=unstable&query=smartd&type=options)
+`services.smartd` is enabled in `modules/services/smart.nix` strictly as a quiet periodic self-test scheduler:
 
-## scrutiny WebUI for `smartd` S.M.A.R.T monitoring
+- **Schedule:** `-a -o on -S on -n standby,q -s (S/../../7/02|L/../15/./03)` runs a **short** self-test weekly (Sundays at `02:00`) and a **long/extended** self-test monthly (15th at `03:00`, staggered two weeks away from ZFS's 1st-of-month `autoScrub`), skipping drives in standby (`-n standby,q`).
+- **State persistence:** `--savestates=/var/lib/smartmontools/smartd.` with `StateDirectory = "smartmontools"` preserves test schedule state across restarts and reboots.
+- **VM guard:** `unitConfig.ConditionVirtualization = "!vm"` skips starting `smartd` inside VMs where virtual disks (e.g., `virtio-blk`) do not expose SMART.
+- **No duplicate notifications:** `mail`, `wall`, `x11`, and `systembus-notify` notifications are all disabled. All SMART alerting flows uniformly through `smartctl_exporter` → Prometheus → Alertmanager → `ntfy` (see [monitoring.md](monitoring.md)), which catches failed self-tests via `smartctl_device_self_test_log_error_count` alongside early-warning sector and NVMe metrics.
 
-TODO https://github.com/AnalogJ/scrutiny
+## Why Not `scrutiny` or Alternative Exporters?
+
+We intentionally use `prometheus-community/smartctl_exporter` + Prometheus alert rules + Grafana (`/d/zfs` and Reference dashboard `#20204`) instead of:
+
+- **[`AnalogJ/scrutiny`](https://github.com/AnalogJ/scrutiny):** NixOS's `services.scrutiny` adds a second time-series database (`services.influxdb2`), a separate web UI/SQLite DB, and a separate notification stack. Early-warning Prometheus rules on `smartctl_exporter` metrics cover proactive failure detection inside our existing alerting, silencing, and `ntfy` pipeline (see [monitoring.md](monitoring.md)).
+- **Third-party Prometheus SMART exporters** (`smart-prom-next`, `prometheus_smart_exporter`, `S.M.A.R.T-disk-monitoring-for-Prometheus`): Unmaintained for years and superseded by the official, NixOS-packaged, systemd-hardened `prometheus-community/smartctl_exporter`.

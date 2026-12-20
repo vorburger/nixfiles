@@ -2500,37 +2500,67 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = "smartctl_device_smart_status";
+            expr = "max by (device) (smartctl_device_smart_status)";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "B";
-            expr = ''smartctl_device_temperature{temperature_type="current"}'';
+            expr = ''max by (device) (smartctl_device_temperature{temperature_type="current"})'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "C";
-            expr = "smartctl_device_power_on_seconds / 86400";
+            expr = "max by (device) (smartctl_device_power_on_seconds / 86400)";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "D";
-            expr = "smartctl_device_percentage_used";
+            expr = "max by (device) (smartctl_device_percentage_used)";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "E";
-            expr = "smartctl_device_media_errors";
+            expr = "max by (device) (smartctl_device_available_spare)";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "F";
-            expr = ''smartctl_device_attribute{attribute_name="Reallocated_Sector_Ct",attribute_value_type="raw"}'';
+            expr = "max by (device) (smartctl_device_critical_warning)";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "G";
+            expr = "max by (device) (smartctl_device_media_errors)";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "H";
+            expr = ''max by (device) (smartctl_device_attribute{attribute_name="Reallocated_Sector_Ct",attribute_value_type="raw"})'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "I";
+            expr = ''max by (device) (smartctl_device_attribute{attribute_name="Current_Pending_Sector",attribute_value_type="raw"})'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "J";
+            expr = ''max by (device) (smartctl_device_attribute{attribute_name="Offline_Uncorrectable",attribute_value_type="raw"})'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "K";
+            expr = "max by (device) (smartctl_device_self_test_log_error_count)";
             instant = true;
             format = "table";
           })
@@ -2545,14 +2575,6 @@ in
             options = {
               excludeByName = {
                 Time = true;
-                instance = true;
-                job = true;
-                temperature_type = true;
-                attribute_flags_long = true;
-                attribute_flags_short = true;
-                attribute_id = true;
-                attribute_name = true;
-                attribute_value_type = true;
               };
               renameByName = {
                 device = "Device";
@@ -2560,8 +2582,13 @@ in
                 "Value #B" = "Temp";
                 "Value #C" = "Power-On (days)";
                 "Value #D" = "NVMe Wear %";
-                "Value #E" = "Media Errors";
-                "Value #F" = "Reallocated Sectors";
+                "Value #E" = "NVMe Spare %";
+                "Value #F" = "NVMe Crit Warn";
+                "Value #G" = "Media Errors";
+                "Value #H" = "Reallocated Sectors";
+                "Value #I" = "Pending Sectors";
+                "Value #J" = "Offline Uncorrectable";
+                "Value #K" = "Self-Test Errors";
               };
             };
           }
@@ -2571,6 +2598,80 @@ in
           (fieldOverride "Temp" [ (prop "unit" "celsius") ])
           (fieldOverride "Power-On (days)" [ (prop "decimals" 0) ])
           (fieldOverride "NVMe Wear %" [ (prop "unit" "percent") ])
+          (fieldOverride "NVMe Spare %" [ (prop "unit" "percent") ])
+        ];
+      })
+      (mkTable {
+        id = 9;
+        title = "ZFS Vdev Errors";
+        x = 0;
+        y = 20;
+        w = 18;
+        h = 7;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''max by (pool, vdev) (zfs_vdev_errors{error_type="read"})'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''max by (pool, vdev) (zfs_vdev_errors{error_type="write"})'';
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = ''max by (pool, vdev) (zfs_vdev_errors{error_type="checksum"})'';
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "merge";
+            options = { };
+          }
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+              };
+              renameByName = {
+                pool = "Pool";
+                vdev = "Vdev";
+                "Value #A" = "Read Errors";
+                "Value #B" = "Write Errors";
+                "Value #C" = "Checksum Errors";
+              };
+            };
+          }
+        ];
+      })
+      (mkStat {
+        id = 10;
+        title = "Last Scrub Age";
+        expr = "time() - max(zfs_pool_scrub_end_timestamp_seconds)";
+        x = 18;
+        y = 20;
+        w = 6;
+        h = 7;
+        unit = "dtdurations";
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 2419200;
+          }
+          {
+            color = "red";
+            value = 3024000;
+          }
         ];
       })
     ];

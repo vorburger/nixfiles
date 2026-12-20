@@ -47,15 +47,75 @@ let
             };
           }
           {
-            alert = "SmartDiskUnhealthy";
-            expr = "smartctl_device_smart_status == 0";
-            for = "5m";
+            alert = "ZfsPoolNotImported";
+            expr = ''up{job="zfs"} == 1 unless on(instance) (count by (instance) (zfs_pool_health) > 0)'';
+            for = "1h";
+            labels.severity = "warning";
+            annotations = {
+              summary = "No ZFS pool imported on {{ $labels.instance }}";
+              description = "zfs_exporter is up on {{ $labels.instance }}, but no ZFS pools have been imported for over 1 hour. Check if encrypted pool bardioc needs unlocking/importing.";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "1";
+            };
+          }
+          {
+            alert = "ZfsPoolReadOnly";
+            expr = "zfs_pool_readonly == 1";
+            for = "2m";
             labels.severity = "critical";
             annotations = {
-              summary = "SMART failure on disk {{ $labels.device }}";
-              description = "Disk {{ $labels.device }} on {{ $labels.instance }} is reporting a failing SMART health status.";
+              summary = "ZFS pool {{ $labels.pool }} is read-only";
+              description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} is mounted read-only.";
               __dashboardUid__ = "zfs";
-              __panelId__ = "8";
+              __panelId__ = "1";
+            };
+          }
+          {
+            alert = "ZfsPoolDataErrors";
+            expr = "zfs_pool_error_count > 0";
+            for = "2m";
+            labels.severity = "critical";
+            annotations = {
+              summary = "ZFS pool {{ $labels.pool }} has known data errors";
+              description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} reported {{ $value }} known data error(s). Inspect with: zpool status -v {{ $labels.pool }}";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "9";
+            };
+          }
+          {
+            alert = "ZfsVdevErrors";
+            expr = "zfs_vdev_errors > 0";
+            for = "5m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "ZFS {{ $labels.error_type }} errors on {{ $labels.pool }}/{{ $labels.vdev }}";
+              description = "Leaf vdev {{ $labels.vdev }} in pool {{ $labels.pool }} on {{ $labels.instance }} has {{ $value }} {{ $labels.error_type }} error(s). Inspect with: zpool status {{ $labels.pool }}";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "9";
+            };
+          }
+          {
+            alert = "ZfsScrubErrors";
+            expr = "zfs_pool_scrub_errors > 0";
+            for = "5m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "ZFS scrub errors on pool {{ $labels.pool }}";
+              description = "The most recent scrub on ZFS pool {{ $labels.pool }} ({{ $labels.instance }}) reported {{ $value }} error(s).";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "9";
+            };
+          }
+          {
+            alert = "ZfsScrubStale";
+            expr = "(time() - zfs_pool_scrub_end_timestamp_seconds) > 35 * 86400 and on(instance, pool) zfs_pool_scrub_in_progress == 0";
+            for = "1h";
+            labels.severity = "warning";
+            annotations = {
+              summary = "ZFS scrub is stale on pool {{ $labels.pool }}";
+              description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} has not completed a scrub in more than 35 days.";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "10";
             };
           }
           {
@@ -104,6 +164,119 @@ let
               description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} has less than 5% free space remaining ({{ $value | humanizePercentage }}).";
               __dashboardUid__ = "zfs";
               __panelId__ = "5";
+            };
+          }
+        ];
+      }
+      {
+        name = "smart";
+        rules = [
+          {
+            alert = "SmartDiskUnhealthy";
+            expr = "smartctl_device_smart_status == 0";
+            for = "5m";
+            labels.severity = "critical";
+            annotations = {
+              summary = "SMART failure on disk {{ $labels.device }}";
+              description = "Disk {{ $labels.device }} on {{ $labels.instance }} is reporting a failing SMART health status.";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "8";
+            };
+          }
+          {
+            alert = "SmartReallocatedSectors";
+            expr = ''smartctl_device_attribute{attribute_name="Reallocated_Sector_Ct",attribute_value_type="raw"} > 0'';
+            for = "5m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "SMART reallocated sectors on {{ $labels.device }} ({{ $value }})";
+              description = "Disk {{ $labels.device }} on {{ $labels.instance }} reports {{ $value }} reallocated sector(s).";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "8";
+            };
+          }
+          {
+            alert = "SmartPendingSectors";
+            expr = ''smartctl_device_attribute{attribute_name="Current_Pending_Sector",attribute_value_type="raw"} > 0'';
+            for = "5m";
+            labels.severity = "critical";
+            annotations = {
+              summary = "SMART pending sectors on {{ $labels.device }} ({{ $value }})";
+              description = "Disk {{ $labels.device }} on {{ $labels.instance }} reports {{ $value }} current pending sector(s) awaiting remapping.";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "8";
+            };
+          }
+          {
+            alert = "SmartOfflineUncorrectable";
+            expr = ''smartctl_device_attribute{attribute_name="Offline_Uncorrectable",attribute_value_type="raw"} > 0'';
+            for = "5m";
+            labels.severity = "critical";
+            annotations = {
+              summary = "SMART offline uncorrectable sectors on {{ $labels.device }} ({{ $value }})";
+              description = "Disk {{ $labels.device }} on {{ $labels.instance }} reports {{ $value }} offline uncorrectable sector(s).";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "8";
+            };
+          }
+          {
+            alert = "SmartNvmeCriticalWarning";
+            expr = "smartctl_device_critical_warning > 0";
+            for = "2m";
+            labels.severity = "critical";
+            annotations = {
+              summary = "NVMe critical warning on {{ $labels.device }} (mask {{ $value }})";
+              description = "NVMe device {{ $labels.device }} on {{ $labels.instance }} reported critical warning bitmask {{ $value }}.";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "8";
+            };
+          }
+          {
+            alert = "SmartNvmeMediaErrors";
+            expr = "smartctl_device_media_errors > 0";
+            for = "5m";
+            labels.severity = "critical";
+            annotations = {
+              summary = "NVMe media errors on {{ $labels.device }} ({{ $value }})";
+              description = "NVMe device {{ $labels.device }} on {{ $labels.instance }} reported {{ $value }} media/data integrity error(s).";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "8";
+            };
+          }
+          {
+            alert = "SmartNvmeSpareLow";
+            expr = "smartctl_device_available_spare <= smartctl_device_available_spare_threshold";
+            for = "5m";
+            labels.severity = "critical";
+            annotations = {
+              summary = "NVMe available spare low on {{ $labels.device }} ({{ $value }}%)";
+              description = "NVMe device {{ $labels.device }} on {{ $labels.instance }} available spare ({{ $value }}%) is at or below its threshold.";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "8";
+            };
+          }
+          {
+            alert = "SmartNvmeWearHigh";
+            expr = "smartctl_device_percentage_used >= 90";
+            for = "1h";
+            labels.severity = "warning";
+            annotations = {
+              summary = "NVMe wear high on {{ $labels.device }} ({{ $value }}%)";
+              description = "NVMe device {{ $labels.device }} on {{ $labels.instance }} has reached {{ $value }}% of its rated endurance.";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "8";
+            };
+          }
+          {
+            alert = "SmartSelfTestFailed";
+            expr = "smartctl_device_self_test_log_error_count > 0";
+            for = "5m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "SMART self-test errors on {{ $labels.device }} ({{ $value }})";
+              description = "Disk {{ $labels.device }} on {{ $labels.instance }} reports {{ $value }} error(s) in its SMART self-test log.";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "8";
             };
           }
         ];
@@ -662,6 +835,434 @@ let
             eval_time = "10m";
             alertname = "SystemdUnitFailed";
             exp_alerts = [ ];
+          }
+        ];
+      }
+      {
+        name = "zfs-pool-not-imported-fires";
+        interval = "1m";
+        input_series = [
+          {
+            series = ''up{instance="127.0.0.1:9134",job="zfs"}'';
+            values = "1+0x70";
+          }
+        ];
+        alert_rule_test = [
+          {
+            eval_time = "1h5m";
+            alertname = "ZfsPoolNotImported";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9134";
+                  job = "zfs";
+                };
+                exp_annotations = {
+                  summary = "No ZFS pool imported on 127.0.0.1:9134";
+                  description = "zfs_exporter is up on 127.0.0.1:9134, but no ZFS pools have been imported for over 1 hour. Check if encrypted pool bardioc needs unlocking/importing.";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "1";
+                };
+              }
+            ];
+          }
+        ];
+      }
+      {
+        name = "zfs-pool-not-imported-suppressed-when-down-or-imported";
+        interval = "1m";
+        input_series = [
+          {
+            series = ''up{instance="127.0.0.1:9134",job="zfs"}'';
+            values = "0+0x70";
+          }
+          {
+            series = ''up{instance="127.0.0.2:9134",job="zfs"}'';
+            values = "1+0x70";
+          }
+          {
+            series = ''zfs_pool_health{instance="127.0.0.2:9134",pool="bardioc"}'';
+            values = "0+0x70";
+          }
+        ];
+        alert_rule_test = [
+          {
+            eval_time = "1h5m";
+            alertname = "ZfsPoolNotImported";
+            exp_alerts = [ ];
+          }
+        ];
+      }
+      {
+        name = "zfs-early-warning-alerts";
+        interval = "1m";
+        input_series = [
+          {
+            series = ''zfs_pool_readonly{instance="127.0.0.1:9134",pool="bardioc"}'';
+            values = "1+0x10";
+          }
+          {
+            series = ''zfs_pool_error_count{instance="127.0.0.1:9100",pool="bardioc"}'';
+            values = "2+0x10";
+          }
+          {
+            series = ''zfs_vdev_errors{instance="127.0.0.1:9100",pool="bardioc",vdev="sda",vdev_type="disk",error_type="checksum"}'';
+            values = "3+0x10";
+          }
+          {
+            series = ''zfs_pool_scrub_errors{instance="127.0.0.1:9100",pool="bardioc"}'';
+            values = "1+0x10";
+          }
+        ];
+        alert_rule_test = [
+          {
+            eval_time = "3m";
+            alertname = "ZfsPoolReadOnly";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "critical";
+                  instance = "127.0.0.1:9134";
+                  pool = "bardioc";
+                };
+                exp_annotations = {
+                  summary = "ZFS pool bardioc is read-only";
+                  description = "ZFS pool bardioc on 127.0.0.1:9134 is mounted read-only.";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "1";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "3m";
+            alertname = "ZfsPoolDataErrors";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "critical";
+                  instance = "127.0.0.1:9100";
+                  pool = "bardioc";
+                };
+                exp_annotations = {
+                  summary = "ZFS pool bardioc has known data errors";
+                  description = "ZFS pool bardioc on 127.0.0.1:9100 reported 2 known data error(s). Inspect with: zpool status -v bardioc";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "9";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "6m";
+            alertname = "ZfsVdevErrors";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  pool = "bardioc";
+                  vdev = "sda";
+                  vdev_type = "disk";
+                  error_type = "checksum";
+                };
+                exp_annotations = {
+                  summary = "ZFS checksum errors on bardioc/sda";
+                  description = "Leaf vdev sda in pool bardioc on 127.0.0.1:9100 has 3 checksum error(s). Inspect with: zpool status bardioc";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "9";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "6m";
+            alertname = "ZfsScrubErrors";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  pool = "bardioc";
+                };
+                exp_annotations = {
+                  summary = "ZFS scrub errors on pool bardioc";
+                  description = "The most recent scrub on ZFS pool bardioc (127.0.0.1:9100) reported 1 error(s).";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "9";
+                };
+              }
+            ];
+          }
+        ];
+      }
+      {
+        name = "zfs-scrub-stale";
+        interval = "1m";
+        input_series = [
+          {
+            # 35 * 86400 = 3024000; promtool starts time() at Unix epoch 0.
+            series = ''zfs_pool_scrub_end_timestamp_seconds{instance="127.0.0.1:9100",pool="bardioc"}'';
+            values = "-3024001+0x70";
+          }
+          {
+            series = ''zfs_pool_scrub_in_progress{instance="127.0.0.1:9100",pool="bardioc"}'';
+            values = "0+0x70";
+          }
+          {
+            series = ''zfs_pool_scrub_end_timestamp_seconds{instance="127.0.0.1:9100",pool="scanning"}'';
+            values = "-3024001+0x70";
+          }
+          {
+            series = ''zfs_pool_scrub_in_progress{instance="127.0.0.1:9100",pool="scanning"}'';
+            values = "1+0x70";
+          }
+        ];
+        alert_rule_test = [
+          {
+            eval_time = "65m";
+            alertname = "ZfsScrubStale";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  pool = "bardioc";
+                };
+                exp_annotations = {
+                  summary = "ZFS scrub is stale on pool bardioc";
+                  description = "ZFS pool bardioc on 127.0.0.1:9100 has not completed a scrub in more than 35 days.";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "10";
+                };
+              }
+            ];
+          }
+        ];
+      }
+      {
+        name = "smart-early-warning-alerts";
+        interval = "1m";
+        input_series = [
+          {
+            series = ''smartctl_device_smart_status{instance="127.0.0.1:9633",device="sda"}'';
+            values = "0+0x70";
+          }
+          {
+            series = ''smartctl_device_attribute{instance="127.0.0.1:9633",device="sda",attribute_name="Reallocated_Sector_Ct",attribute_value_type="raw"}'';
+            values = "4+0x70";
+          }
+          {
+            series = ''smartctl_device_attribute{instance="127.0.0.1:9633",device="sda",attribute_name="Current_Pending_Sector",attribute_value_type="raw"}'';
+            values = "2+0x70";
+          }
+          {
+            series = ''smartctl_device_attribute{instance="127.0.0.1:9633",device="sda",attribute_name="Offline_Uncorrectable",attribute_value_type="raw"}'';
+            values = "1+0x70";
+          }
+          {
+            series = ''smartctl_device_critical_warning{instance="127.0.0.1:9633",device="nvme0"}'';
+            values = "1+0x70";
+          }
+          {
+            series = ''smartctl_device_media_errors{instance="127.0.0.1:9633",device="nvme0"}'';
+            values = "3+0x70";
+          }
+          {
+            series = ''smartctl_device_available_spare{instance="127.0.0.1:9633",device="nvme0"}'';
+            values = "5+0x70";
+          }
+          {
+            series = ''smartctl_device_available_spare_threshold{instance="127.0.0.1:9633",device="nvme0"}'';
+            values = "10+0x70";
+          }
+          {
+            series = ''smartctl_device_percentage_used{instance="127.0.0.1:9633",device="nvme0"}'';
+            values = "92+0x70";
+          }
+          {
+            series = ''smartctl_device_self_test_log_error_count{instance="127.0.0.1:9633",device="sda"}'';
+            values = "1+0x70";
+          }
+        ];
+        alert_rule_test = [
+          {
+            eval_time = "6m";
+            alertname = "SmartDiskUnhealthy";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "critical";
+                  instance = "127.0.0.1:9633";
+                  device = "sda";
+                };
+                exp_annotations = {
+                  summary = "SMART failure on disk sda";
+                  description = "Disk sda on 127.0.0.1:9633 is reporting a failing SMART health status.";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "8";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "6m";
+            alertname = "SmartReallocatedSectors";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9633";
+                  device = "sda";
+                  attribute_name = "Reallocated_Sector_Ct";
+                  attribute_value_type = "raw";
+                };
+                exp_annotations = {
+                  summary = "SMART reallocated sectors on sda (4)";
+                  description = "Disk sda on 127.0.0.1:9633 reports 4 reallocated sector(s).";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "8";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "6m";
+            alertname = "SmartPendingSectors";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "critical";
+                  instance = "127.0.0.1:9633";
+                  device = "sda";
+                  attribute_name = "Current_Pending_Sector";
+                  attribute_value_type = "raw";
+                };
+                exp_annotations = {
+                  summary = "SMART pending sectors on sda (2)";
+                  description = "Disk sda on 127.0.0.1:9633 reports 2 current pending sector(s) awaiting remapping.";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "8";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "6m";
+            alertname = "SmartOfflineUncorrectable";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "critical";
+                  instance = "127.0.0.1:9633";
+                  device = "sda";
+                  attribute_name = "Offline_Uncorrectable";
+                  attribute_value_type = "raw";
+                };
+                exp_annotations = {
+                  summary = "SMART offline uncorrectable sectors on sda (1)";
+                  description = "Disk sda on 127.0.0.1:9633 reports 1 offline uncorrectable sector(s).";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "8";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "3m";
+            alertname = "SmartNvmeCriticalWarning";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "critical";
+                  instance = "127.0.0.1:9633";
+                  device = "nvme0";
+                };
+                exp_annotations = {
+                  summary = "NVMe critical warning on nvme0 (mask 1)";
+                  description = "NVMe device nvme0 on 127.0.0.1:9633 reported critical warning bitmask 1.";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "8";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "6m";
+            alertname = "SmartNvmeMediaErrors";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "critical";
+                  instance = "127.0.0.1:9633";
+                  device = "nvme0";
+                };
+                exp_annotations = {
+                  summary = "NVMe media errors on nvme0 (3)";
+                  description = "NVMe device nvme0 on 127.0.0.1:9633 reported 3 media/data integrity error(s).";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "8";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "6m";
+            alertname = "SmartNvmeSpareLow";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "critical";
+                  instance = "127.0.0.1:9633";
+                  device = "nvme0";
+                };
+                exp_annotations = {
+                  summary = "NVMe available spare low on nvme0 (5%)";
+                  description = "NVMe device nvme0 on 127.0.0.1:9633 available spare (5%) is at or below its threshold.";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "8";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "61m";
+            alertname = "SmartNvmeWearHigh";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9633";
+                  device = "nvme0";
+                };
+                exp_annotations = {
+                  summary = "NVMe wear high on nvme0 (92%)";
+                  description = "NVMe device nvme0 on 127.0.0.1:9633 has reached 92% of its rated endurance.";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "8";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "6m";
+            alertname = "SmartSelfTestFailed";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9633";
+                  device = "sda";
+                };
+                exp_annotations = {
+                  summary = "SMART self-test errors on sda (1)";
+                  description = "Disk sda on 127.0.0.1:9633 reports 1 error(s) in its SMART self-test log.";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "8";
+                };
+              }
+            ];
           }
         ];
       }

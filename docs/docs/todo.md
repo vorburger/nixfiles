@@ -8,8 +8,6 @@
 
 1. https://wiki.nixos.org/wiki/Stalwart for https://stalw.art (https://github.com/stalwartlabs/stalwart) as per https://jmap.io/software (or https://james.apache.org) [NOT https://nixos-mailserver.readthedocs.io, as no JMAP]
 
-1. Enabled Email Sending, for zfs-extra.nix
-
 1. https://2026.nixcon.org ?
 
 1. Create a `vscode-serve-web`
@@ -43,8 +41,6 @@
 1. ZFS? _"data partitions that are mounted noexec / nosuid / nodev which provides an additional level of safety against sophisticated attacks."_ (https://www.rsync.net/resources/faq.html)
 
 1. ZFS `zpool set autotrim=on hddpool`, for L2ARC ssd?
-
-1. Enable `smartd` in `services/smart.nix` with https://github.com/AnalogJ/scrutiny see https://search.nixos.org/options?channel=unstable&query=services.scrutiny.#show=option%253Aservices.scrutiny.collector.enable
 
 1. ToDo alert-me either wall or notify-send.. test over SSH with tmux.
 
