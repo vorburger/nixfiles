@@ -7,8 +7,8 @@ The `services.backup` module provides a declarative and reusable way to configur
 When a backup job is defined, the module dynamically creates:
 
 1. **A systemd service (`backup-<name>.service`)**:
-   - Triggers an online hot-backup (`.backup`) of configured SQLite database files.
-   - Performs an `rsync` of all other files to the destination directory (excluding the active database files and their WAL/SHM sidecars to prevent corruption).
+   - Triggers an online hot-backup (`.backup`) of configured SQLite database files, and performs an `rsync` of all other files to the destination directory (excluding the active database files and their WAL/SHM sidecars to prevent corruption).
+   - Or, when `prometheusSnapshotUrl` is set (mutually exclusive with `sqliteDbs`), triggers a consistent Prometheus TSDB snapshot via `POST /api/v1/admin/tsdb/snapshot`, syncs it to `<destDir>/files/`, and removes the temporary snapshot on exit.
 2. **A systemd timer (`backup-<name>.timer`)**: Schedules the job to run daily (by default) or on a custom schedule.
 3. **Automatic ZFS Mounts**: If `zfs.enable` is `true` and a `zfs.pool` is defined, the module automatically generates a legacy NixOS `fileSystems` mount configuration for any job directory starting with `/${pool}/`.
 
@@ -75,3 +75,7 @@ Ensure the directory structure and files were copied correctly:
 ls -la /bardioc/services/jellyfin/db
 ls -la /bardioc/services/jellyfin/files
 ```
+
+## Prometheus TSDB Backups
+
+For live Prometheus TSDB hot backups using `prometheusSnapshotUrl` (including dataset creation, `daily-only` Sanoid retention, and restore steps), see [monitoring.md](monitoring.md#backups).

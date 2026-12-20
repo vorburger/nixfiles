@@ -42,6 +42,7 @@ lib.recursiveUpdate secret {
         default = "30GB";
         description = "Maximum persisted TSDB block size for Prometheus (units: B, KB, MB, GB, TB; excludes WAL and compaction headroom of ~15-20%).";
       };
+      prometheusEnableAdminApi = lib.mkEnableOption "Prometheus Admin HTTP API (--web.enable-admin-api, bound to 127.0.0.1 only, required for TSDB hot snapshots)";
     };
     content =
       {
@@ -69,7 +70,8 @@ lib.recursiveUpdate secret {
           retentionTime = cfg.prometheusRetentionTime;
           extraFlags = [
             "--storage.tsdb.retention.size=${cfg.prometheusRetentionSize}"
-          ];
+          ]
+          ++ lib.optional cfg.prometheusEnableAdminApi "--web.enable-admin-api";
           globalConfig = {
             scrape_interval = "15s";
             evaluation_interval = "15s";

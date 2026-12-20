@@ -67,7 +67,13 @@ in
                   lib.genAttrs
                     (map (fs: fs.device) (lib.filter (fs: fs.fsType == "zfs") (lib.attrValues config.fileSystems)))
                     (name: {
-                      useTemplate = if name == "bardioc/public" then [ "short" ] else [ "default" ];
+                      useTemplate =
+                        if name == "bardioc/public" then
+                          [ "short" ]
+                        else if name == "bardioc/services/prometheus" then
+                          [ "daily-only" ]
+                        else
+                          [ "default" ];
                       recursive = true;
                     });
                 templates = {
@@ -86,6 +92,14 @@ in
                     weekly = 12; # 12 weeks = ~3 months
                     monthly = 3; # 3 months
                     yearly = 0; # no yearly snapshots
+                  };
+                  "daily-only" = {
+                    frequently = 0;
+                    hourly = 0;
+                    daily = 14;
+                    weekly = 4;
+                    monthly = 0;
+                    yearly = 0;
                   };
                 };
               };

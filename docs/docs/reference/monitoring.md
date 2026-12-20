@@ -108,7 +108,37 @@ Prometheus defaults to `15d` retention with no size cap when neither retention f
 
 ### Backups
 
-Neither Prometheus TSDB (`/var/lib/prometheus2`) nor Grafana (`/var/lib/grafana`) is currently included in `services.backup` on `titan`. Prometheus configuration and Grafana datasources/dashboards are declaratively provisioned in Nix. Do **not** back up a live Prometheus TSDB directory with plain `rsync` (active WAL and head files change mid-copy and risk crash-inconsistent backups); use the TSDB Snapshot API as outlined in [ToDo](#todo).
+Prometheus TSDB (`/var/lib/prometheus2/data`) is backed up daily via `services.backup.jobs.prometheus` (see [backup.md](backup.md)) to `/bardioc/services/prometheus/files` using the Prometheus TSDB Snapshot API (`--web.enable-admin-api` enabled via `services.monitoring.prometheusEnableAdminApi = true`, bound strictly to `127.0.0.1`). Grafana (`/var/lib/grafana`) is still excluded since datasources and dashboards are declaratively provisioned in Nix.
+
+Do **not** back up a live Prometheus TSDB directory with plain `rsync`: active WAL and head files change mid-copy and risk crash-inconsistent backups. The backup job triggers `POST /api/v1/admin/tsdb/snapshot`, syncs the consistent hardlinked snapshot, and deletes the temporary snapshot via an `EXIT` trap so compacted blocks do not leak NVMe space.
+
+`bardioc/services/prometheus` uses the `daily-only` Sanoid snapshot template (`14` daily, `4` weekly, `0` frequent/hourly) in `modules/services/zfs-extra.nix` to avoid snapshot bloat from daily TSDB block compaction.
+
+One-time ZFS dataset setup on `titan` (using `quota=60G` — 2× the `30GB` Prometheus block cap to leave room for WAL/compaction deltas across snapshots):
+
+```bash
+sudo zfs create -p -o quota=60G bardioc/services/prometheus
+sudo zfs set mountpoint=legacy bardioc/services/prometheus
+sudo chattr -i /bardioc/services
+sudo mkdir -p /bardioc/services/prometheus
+sudo chattr +i /bardioc/services
+```
+
+Manual backup test:
+
+```bash
+sudo systemctl start backup-prometheus.service
+journalctl -u backup-prometheus.service -n 30 --no-pager
+```
+
+To restore:
+
+```bash
+sudo systemctl stop prometheus.service
+sudo rsync -a --delete /bardioc/services/prometheus/files/ /var/lib/prometheus2/data/
+sudo chown -R prometheus:prometheus /var/lib/prometheus2/data
+sudo systemctl start prometheus.service
+```
 
 ## ToDo
 
@@ -120,9 +150,6 @@ Neither Prometheus TSDB (`/var/lib/prometheus2`) nor Grafana (`/var/lib/grafana`
     - Sustained high CPU, GPU, NVMe, and HDD temperatures (`>= 5m`).
     - Daily CVE report alerts (see [cve-report.md](cve-report.md)): scan staleness (`> 36h`), scanner errors, day-over-day increase in any Critical CVE, and day-over-day increase in High + `fixable_by_lock_update` CVEs.
     - Prometheus self-monitoring TSDB alerts: `PrometheusTsdbCompactionFailed` (`increase(prometheus_tsdb_compactions_failed_total[3h]) > 0`), `PrometheusTsdbWalTruncationFailed`, and `PrometheusTsdbNearSizeLimit` (`prometheus_tsdb_storage_blocks_bytes / prometheus_tsdb_retention_limit_bytes > 0.85`).
-- **Prometheus TSDB hot backups to `bardioc`**:
-  - Create a dedicated ZFS dataset `bardioc/services/prometheus` (`mountpoint=legacy`, explicit ZFS `quota=` e.g. `50G`, and a shorter `sanoid` template in `modules/services/zfs-extra.nix` so daily TSDB block compaction does not bloat snapshots).
-  - Enable `--web.enable-admin-api` (safe when bound strictly to `127.0.0.1`), call `POST /api/v1/admin/tsdb/snapshot` to create a consistent hardlinked snapshot, `rsync --delete` the snapshot directory to `/bardioc/services/prometheus`, and delete the temporary snapshot (either via a `prometheusSnapshot` option in `modules/services/backup.nix` or a dedicated oneshot systemd backup unit).
 - **Long-term Monarch-style downsampling with Thanos**:
   - Revisit if multi-year/decade history or additional hosts outgrow the `30GB` NVMe block cap.
   - Deploy NixOS `services.thanos` (`sidecar`, `compact` with `--retention.resolution-raw=30d`, `--retention.resolution-5m=1y`, `--retention.resolution-1h=0d`, `store`, and `query` with `--query.auto-downsampling`) backed by a local `FILESYSTEM` store or S3-compatible object storage (e.g., Garage/MinIO) on `bardioc`.

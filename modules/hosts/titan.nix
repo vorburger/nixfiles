@@ -18,6 +18,7 @@ mkHost {
     (
       {
         vmTest ? false,
+        config,
         pkgs,
         ...
       }@args:
@@ -40,7 +41,10 @@ mkHost {
         services.caddy-extra.enable = true;
         services.pocket-id-extra.enable = true;
         services.tinyauth-extra.enable = true;
-        services.monitoring.enable = true;
+        services.monitoring = {
+          enable = true;
+          prometheusEnableAdminApi = true;
+        };
         services.metrics-exporter.enableDrm = true;
         services.enola = {
           enable = true;
@@ -214,6 +218,10 @@ mkHost {
             sqliteDbs = [
               "data/pocket-id.db"
             ];
+          };
+          jobs.prometheus = {
+            srcDir = "/var/lib/prometheus2/data";
+            prometheusSnapshotUrl = "http://127.0.0.1:${toString config.services.monitoring.prometheusPort}";
           };
         };
       }
