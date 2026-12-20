@@ -750,6 +750,24 @@ in
                   exit 1
                 fi
 
+                local processes_json
+                processes_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/processes")"
+                if ! echo "$processes_json" | jq -e '
+                  (.dashboard.panels[] | select(.id == 1) |
+                    (.targets[0].expr | contains("groupname!=\"systemd\""))
+                    and ((.description // "") | length > 0))
+                  and (.dashboard.panels[] | select(.id == 2) |
+                    (.targets[0].expr | contains("groupname!=\"systemd\""))
+                    and ((.description // "") | length > 0))
+                  and (.dashboard.panels[] | select(.id == 5) |
+                    (.targets[] | select(.refId == "A") | .expr | contains("groupname!=\"systemd\""))
+                    and (.targets[] | select(.refId == "B") | .expr | contains("groupname!=\"systemd\"")))
+                ' >/dev/null; then
+                  echo "Processes dashboard failed checks for groupname!=\"systemd\" filter or panel descriptions on I/O panels" >&2
+                  echo "$processes_json" >&2
+                  exit 1
+                fi
+
                 local hardware_json
                 hardware_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/hardware")"
                 if ! echo "$hardware_json" | jq -e '

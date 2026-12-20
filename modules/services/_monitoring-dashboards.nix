@@ -1834,6 +1834,7 @@ in
       (mkTimeseries {
         id = 1;
         title = "Top 12 Processes — Disk Write";
+        description = ''Excludes groupname="systemd" (PID 1) because Linux wait_task_zombie() rolls every exited service's lifetime /proc/<pid>/io into PID 1 on reap, causing huge synthetic spikes whenever a long-running daemon restarts. Real journal writes appear separately under systemd-journal.'';
         x = 0;
         y = 0;
         w = 12;
@@ -1841,7 +1842,7 @@ in
         unit = "Bps";
         targets = [
           (mkTarget {
-            expr = "topk(12, rate(namedprocess_namegroup_write_bytes_total[$__rate_interval]))";
+            expr = ''topk(12, rate(namedprocess_namegroup_write_bytes_total{groupname!="systemd"}[$__rate_interval]))'';
             legendFormat = "{{groupname}}";
           })
         ];
@@ -1849,6 +1850,7 @@ in
       (mkTimeseries {
         id = 2;
         title = "Top 12 Processes — Disk Read";
+        description = ''Excludes groupname="systemd" (PID 1) because Linux wait_task_zombie() rolls every exited service's lifetime /proc/<pid>/io into PID 1 on reap, causing huge synthetic spikes whenever a long-running daemon restarts.'';
         x = 12;
         y = 0;
         w = 12;
@@ -1856,7 +1858,7 @@ in
         unit = "Bps";
         targets = [
           (mkTarget {
-            expr = "topk(12, rate(namedprocess_namegroup_read_bytes_total[$__rate_interval]))";
+            expr = ''topk(12, rate(namedprocess_namegroup_read_bytes_total{groupname!="systemd"}[$__rate_interval]))'';
             legendFormat = "{{groupname}}";
           })
         ];
@@ -1901,13 +1903,13 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = "topk(25, rate(namedprocess_namegroup_write_bytes_total[1m]))";
+            expr = ''topk(25, rate(namedprocess_namegroup_write_bytes_total{groupname!="systemd"}[1m]))'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "B";
-            expr = "topk(25, rate(namedprocess_namegroup_read_bytes_total[1m]))";
+            expr = ''topk(25, rate(namedprocess_namegroup_read_bytes_total{groupname!="systemd"}[1m]))'';
             instant = true;
             format = "table";
           })
