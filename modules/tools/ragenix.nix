@@ -16,12 +16,71 @@ let
     in
     builtins.concatStringsSep "\n\n" orderedValues;
 
+  mkRagenixWrapper =
+    { pkgs, ragenixBin }:
+    pkgs.writeShellApplication {
+      name = "ragenix";
+      text = ''
+        # Force using only nano as editor, because e.g. VSC (code) may leak secrets to AI APIs.
+        export EDITOR="${pkgs.nano}/bin/nano"
+        export VISUAL="${pkgs.nano}/bin/nano"
+
+        if [ -z "''${RULES:-}" ] && [ -f secrets/rules.nix ]; then
+          export RULES=secrets/rules.nix
+        fi
+
+        extra_args=()
+        if [ -n "''${HOME:-}" ] && [ -f "$HOME/.config/age/identities" ]; then
+          has_identity=0
+          for arg in "$@"; do
+            case "$arg" in
+              --)
+                break
+                ;;
+              -i | --identity | -i* | --identity=*)
+                has_identity=1
+                break
+                ;;
+            esac
+          done
+          if [ "$has_identity" -eq 0 ]; then
+            extra_args+=(-i "$HOME/.config/age/identities")
+          fi
+        fi
+
+        if [ "''${#extra_args[@]}" -gt 0 ]; then
+          exec "${ragenixBin}" "''${extra_args[@]}" "$@"
+        else
+          exec "${ragenixBin}" "$@"
+        fi
+      '';
+    };
+
+  wrappedRagenix =
+    pkgs: system:
+    let
+      rawRagenix = inputs.ragenix.packages.${system}.default;
+      wrapper = mkRagenixWrapper {
+        inherit pkgs;
+        ragenixBin = "${rawRagenix}/bin/ragenix";
+      };
+    in
+    pkgs.symlinkJoin {
+      name = "ragenix-wrapped";
+      paths = [ rawRagenix ];
+      postBuild = ''
+        rm -f "$out/bin/ragenix" "$out/bin/agenix"
+        ln -s "${wrapper}/bin/ragenix" "$out/bin/ragenix"
+        ln -s ragenix "$out/bin/agenix"
+      '';
+    };
+
   secretPackages = pkgs: system: [
     pkgs.rage
     pkgs.ssh-to-age
     pkgs.age-plugin-tpm
     pkgs.age-plugin-yubikey
-    inputs.ragenix.packages.${system}.default
+    (wrappedRagenix pkgs system)
     # TODO: Replace pass with something like passage (or a better alternative) eventually
     pkgs.pass
   ];
@@ -58,6 +117,114 @@ in
       devshells.default = {
         devshell.packages = secretPackages pkgs system;
       };
+
+      checks.ragenix-wrapper =
+        let
+          wrapped = wrappedRagenix pkgs system;
+          fakeBin = pkgs.writeShellScript "fake-ragenix" ''
+            printf 'EDITOR=%s\n' "''${EDITOR:-}"
+            printf 'VISUAL=%s\n' "''${VISUAL:-}"
+            printf 'RULES=%s\n' "''${RULES:-}"
+            for arg in "$@"; do
+              printf 'ARG=%s\n' "$arg"
+            done
+          '';
+          fakeWrapper = mkRagenixWrapper {
+            inherit pkgs;
+            ragenixBin = fakeBin;
+          };
+        in
+        pkgs.runCommand "ragenix-wrapper"
+          {
+            nativeBuildInputs = [ pkgs.fish ];
+          }
+          ''
+            set -euo pipefail
+
+            # 1. Verify wrapped package preserves completions and man pages
+            test -f "${wrapped}/share/fish/vendor_completions.d/ragenix.fish"
+            test -f "${wrapped}/share/bash-completion/completions/ragenix.bash"
+            test -f "${wrapped}/share/man/man1/ragenix.1.gz"
+
+            # 2. Verify agenix symlink works
+            "${wrapped}/bin/agenix" --version
+
+            # 3. Verify EDITOR override and default RULES behavior in both bash and fish
+            work="$(mktemp -d)"
+            trap 'rm -rf "$work"' EXIT
+            mkdir -p "$work/no-rules" "$work/with-rules/secrets" "$work/empty-home" "$work/with-id/.config/age"
+            touch "$work/with-rules/secrets/rules.nix"
+            touch "$work/with-id/.config/age/identities"
+
+            # bash without secrets/rules.nix
+            cmd_out="$(cd "$work/no-rules" && env HOME="$work/empty-home" EDITOR="code --wait" "${wrapped}/bin/ragenix" --help)"
+            printf '%s\n' "$cmd_out" | grep -Fq "[env: EDITOR=${pkgs.nano}/bin/nano]"
+            printf '%s\n' "$cmd_out" | grep -Fq "[env: RULES=]"
+
+            # fish without secrets/rules.nix
+            cmd_out="$(cd "$work/no-rules" && env HOME="$work/empty-home" EDITOR="code --wait" fish -c '"${wrapped}/bin/ragenix" --help')"
+            printf '%s\n' "$cmd_out" | grep -Fq "[env: EDITOR=${pkgs.nano}/bin/nano]"
+            printf '%s\n' "$cmd_out" | grep -Fq "[env: RULES=]"
+
+            # bash with secrets/rules.nix
+            cmd_out="$(cd "$work/with-rules" && env HOME="$work/empty-home" EDITOR="code --wait" "${wrapped}/bin/ragenix" --help)"
+            printf '%s\n' "$cmd_out" | grep -Fq "[env: EDITOR=${pkgs.nano}/bin/nano]"
+            printf '%s\n' "$cmd_out" | grep -Fq "[env: RULES=secrets/rules.nix]"
+
+            # fish with secrets/rules.nix
+            cmd_out="$(cd "$work/with-rules" && env HOME="$work/empty-home" EDITOR="code --wait" fish -c '"${wrapped}/bin/ragenix" --help')"
+            printf '%s\n' "$cmd_out" | grep -Fq "[env: EDITOR=${pkgs.nano}/bin/nano]"
+            printf '%s\n' "$cmd_out" | grep -Fq "[env: RULES=secrets/rules.nix]"
+
+            # explicit RULES env var overrides default
+            cmd_out="$(cd "$work/with-rules" && env HOME="$work/empty-home" RULES=/custom/rules.nix "${wrapped}/bin/ragenix" --help)"
+            printf '%s\n' "$cmd_out" | grep -Fq "[env: RULES=/custom/rules.nix]"
+
+            # explicit --rules flag overrides default RULES
+            set +e
+            err="$(cd "$work/with-rules" && env HOME="$work/empty-home" "${wrapped}/bin/ragenix" --rules /nonexistent/other.nix -e foo.age 2>&1)"
+            rc=$?
+            set -e
+            test "$rc" -ne 0
+            printf '%s\n' "$err" | grep -Fq "/nonexistent/other.nix"
+
+            # 4. Test identity handling and argument forwarding with fake ragenix binary
+            expected_id="$work/with-id/.config/age/identities"
+
+            # Home has identities, no -i flag -> prepends -i $HOME/.config/age/identities
+            cmd_out="$(cd "$work/with-rules" && env HOME="$work/with-id" EDITOR="code --wait" "${fakeWrapper}/bin/ragenix" -e secrets/encrypted/foo.age)"
+            printf '%s\n' "$cmd_out" | grep -Fxq "EDITOR=${pkgs.nano}/bin/nano"
+            printf '%s\n' "$cmd_out" | grep -Fxq "VISUAL=${pkgs.nano}/bin/nano"
+            printf '%s\n' "$cmd_out" | grep -Fxq "RULES=secrets/rules.nix"
+            printf '%s\n' "$cmd_out" | grep -Fxq "ARG=-i"
+            printf '%s\n' "$cmd_out" | grep -Fxq "ARG=$expected_id"
+            printf '%s\n' "$cmd_out" | grep -Fxq "ARG=-e"
+            printf '%s\n' "$cmd_out" | grep -Fxq "ARG=secrets/encrypted/foo.age"
+
+            # Explicit -i / --identity / --identity= / -i* -> does NOT prepend default identity
+            for args in "-i /other" "--identity /other" "--identity=/other" "-i/other"; do
+              # shellcheck disable=SC2086
+              cmd_out="$(cd "$work/no-rules" && env HOME="$work/with-id" "${fakeWrapper}/bin/ragenix" $args -e foo.age)"
+              if printf '%s\n' "$cmd_out" | grep -Fxq "ARG=$expected_id"; then
+                echo "FAIL: default identity was added despite explicit flag: $args" >&2
+                exit 1
+              fi
+            done
+
+            # Home without identities -> does NOT add -i
+            cmd_out="$(cd "$work/no-rules" && env HOME="$work/empty-home" "${fakeWrapper}/bin/ragenix" -e foo.age)"
+            if printf '%s\n' "$cmd_out" | grep -Fxq "ARG=-i"; then
+              echo "FAIL: -i was added when identities file does not exist" >&2
+              exit 1
+            fi
+
+            # Argument order preserved verbatim for --editor - -e ...
+            cmd_out="$(cd "$work/no-rules" && env HOME="$work/empty-home" "${fakeWrapper}/bin/ragenix" --editor - -e secrets/encrypted/foo.age)"
+            expected="$(printf 'EDITOR=%s\nVISUAL=%s\nRULES=\nARG=--editor\nARG=-\nARG=-e\nARG=secrets/encrypted/foo.age' "${pkgs.nano}/bin/nano" "${pkgs.nano}/bin/nano")"
+            test "$cmd_out" = "$expected"
+
+            touch "$out"
+          '';
 
       apps.write-recipients = {
         type = "app";
@@ -179,7 +346,7 @@ in
         '';
       };
 
-      # Ensure pinentry can bind to the current TTY and define Fish wrappers for ragenix, rage, and pass
+      # Ensure pinentry can bind to the current TTY and define Fish wrappers for pass and raged
       environment.interactiveShellInit = ''
         export GPG_TTY=$(tty)
       '';
@@ -190,28 +357,6 @@ in
 
         function pass --description 'pass wrapper ensuring nano is always used as editor'
             EDITOR=nano VISUAL=nano command pass $argv
-        end
-
-        function ragenix --description 'ragenix wrapper ensuring nano editor, default RULES, and ~/.config/age/identities'
-            set -l extra_args
-            set -l env_args EDITOR=nano VISUAL=nano
-            if not set -q RULES; and test -f secrets/rules.nix
-                set -a env_args RULES=secrets/rules.nix
-            end
-            if test -f $HOME/.config/age/identities
-                set -l has_identity 0
-                for arg in $argv
-                    switch $arg
-                        case -i --identity '-i*' '--identity=*'
-                            set has_identity 1
-                            break
-                    end
-                end
-                if test $has_identity -eq 0
-                    set -a extra_args -i $HOME/.config/age/identities
-                end
-            end
-            env $env_args command ragenix $extra_args $argv
         end
 
         function raged --description 'rage decryption helper passing default ~/.config/age/identities'

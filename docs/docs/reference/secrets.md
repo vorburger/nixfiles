@@ -178,10 +178,10 @@ echo "$SECRET" | ragenix --editor - -e secrets/encrypted/hello-secret.age
 ```
 
 > **Why `--editor -` is necessary**:
-> By default, `ragenix -e` launches the configured text editor (which the Fish shell wrapper sets to `nano`). If `stdin` is redirected or piped into `ragenix` without `--editor -`, `nano` inherits the pipe, detects that standard input is not an interactive terminal (`Standard input is not a terminal`), and exits with an error. Specifying `--editor -` instructs `ragenix` to read content directly from standard input instead of launching an editor process.
+> By default, `ragenix -e` launches the configured text editor (which the `ragenix` wrapper package sets to `nano`). If `stdin` is redirected or piped into `ragenix` without `--editor -`, `nano` inherits the pipe, detects that standard input is not an interactive terminal (`Standard input is not a terminal`), and exits with an error. Specifying `--editor -` instructs `ragenix` to read content directly from standard input instead of launching an editor process.
 
 > **Note on User Identities and `ragenix` wrapper**:
-> The `ragenix` Fish shell wrapper sets `EDITOR=nano`, defaults `RULES=secrets/rules.nix` when present in the current directory (overridable via `--rules`), and passes `-i $HOME/.config/age/identities` unless `-i`/`--identity` is already given.
+> The `ragenix` wrapper package installed via `modules/tools/ragenix.nix` works identically in Fish, Bash, scripts, and `nix develop`. It sets `EDITOR` and `VISUAL` to `nano`, defaults `RULES=secrets/rules.nix` when present in the current directory (overridable via `RULES` or `--rules`), and passes `-i $HOME/.config/age/identities` unless `-i`/`--identity` is already given.
 >
 > **Why `rage` remains unaliased**: Encryption commands (`rage -e -r ...`) **cannot** receive `-i` identity files, as identity files contain private key material meant only for decryption. (Passing `-i` during encryption causes plugins like `age-plugin-tpm` to crash, see [Foxboron/age-plugin-tpm#46](https://github.com/Foxboron/age-plugin-tpm/issues/46)). `rage` is kept unaliased so standard `rage -e` encryption commands operate cleanly.
 >
@@ -239,7 +239,7 @@ NixOS will automatically decrypt the file to `/run/secrets/<name>` (e.g., `/run/
 After declaring `mkSecret` in your module, create the encrypted `.age` file using `ragenix`:
 
 1. `secrets/rules.nix` dynamically evaluates `flake.secretRules` across all modules. Make sure your module function accepts `{ lib, ... }` or compatible arguments so `secrets/rules.nix` can import it without error.
-2. Run `ragenix` specifying the rules file (or ensure environment variable `RULES=secrets/rules.nix` is passed if outside Fish shell):
+2. Run `ragenix` (the wrapped package defaults `RULES=secrets/rules.nix` when present; pass `--rules secrets/rules.nix` or `RULES=secrets/rules.nix` if using an unwrapped binary):
 
 ```bash
 ragenix --rules secrets/rules.nix -e secrets/encrypted/grafana.age

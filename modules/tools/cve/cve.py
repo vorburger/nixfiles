@@ -93,7 +93,7 @@ Configure a GitHub token before running with `--nixprs`:
       export GH_TOKEN="$(gh auth token)"
   - On titan (ragenix secret):
       ragenix -e secrets/encrypted/cve-github-token.age
-      (outside Fish, add `--rules secrets/rules.nix`; see docs/docs/reference/cve-report.md)
+      (see docs/docs/reference/cve-report.md)
   - Or omit `--nixprs` (the default for interactive runs) to skip GitHub PR link enrichment.
 """
 
@@ -112,7 +112,7 @@ Then pass it via:
       export GH_TOKEN="$(gh auth token)"
   - On titan (ragenix secret):
       ragenix -e secrets/encrypted/cve-github-token.age
-      (outside Fish, add `--rules secrets/rules.nix`; see docs/docs/reference/cve-report.md)
+      (see docs/docs/reference/cve-report.md)
   - Or pass `--dry-run` to validate, filter, and batch without uploading.
 """
 
