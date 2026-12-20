@@ -1,15 +1,15 @@
 # WireGuard VPN
 
-This document describes the WireGuard VPN mesh architecture in `nixfiles` implemented by `modules/services/wireguard.nix` and configured centrally via `lib/homelab-network.nix`.
+This document describes the WireGuard VPN mesh architecture in `nixfiles` implemented by `modules/services/wireguard.nix` and configured centrally via `lib/network.nix`.
 
-## Central Network Configuration (`lib/homelab-network.nix`)
+## Central Network Configuration (`lib/network.nix`)
 
-To prevent hardcoding IP addresses, public keys, and host roles across multiple Nix files, all network topology parameters are centralized in `lib/homelab-network.nix`.
+To prevent hardcoding IP addresses, public keys, and host roles across multiple Nix files, all network topology parameters are centralized in `lib/network.nix`.
 
 Both `modules/services/wireguard.nix` and individual host configurations import this single source of truth:
 
 ```nix
-# lib/homelab-network.nix
+# lib/network.nix
 {
   domain = "home.vorburger.ch";
   serverEndpoint = "vinea.internet-box.ch:51820";
@@ -124,8 +124,8 @@ Because a `/32` host route has the highest specificity in CIDR routing:
 Rather than blanket-trusting all WireGuard traffic, Titan enforces **role-based packet filtering** on `wg0` across both local access (`INPUT`) and transit forwarding (`FORWARD`):
 
 1. **Local Server Access (`INPUT` Chain on Titan)**:
-   - **Trusted Admin Workstations (`ixo`)**: Matches `trusted = true` in `lib/homelab-network.nix`. Permitted full access to all ports on Titan: SSH (`22`), Caddy (`80`/`443`), metrics (`9100`/`9633`), Prometheus (`9092`), etc.
-   - **Restricted Media Clients (`tablet`, mobile phones)**: Matches `trusted = false` in `lib/homelab-network.nix`. Permitted **only** HTTP (`80`) and HTTPS (`443`) on Titan to reach Caddy (Vorbflix, Seerr, Enola UI) plus ICMP ping. All other ports on Titan are dropped.
+   - **Trusted Admin Workstations (`ixo`)**: Matches `trusted = true` in `lib/network.nix`. Permitted full access to all ports on Titan: SSH (`22`), Caddy (`80`/`443`), metrics (`9100`/`9633`), Prometheus (`9092`), etc.
+   - **Restricted Media Clients (`tablet`, mobile phones)**: Matches `trusted = false` in `lib/network.nix`. Permitted **only** HTTP (`80`) and HTTPS (`443`) on Titan to reach Caddy (Vorbflix, Seerr, Enola UI) plus ICMP ping. All other ports on Titan are dropped.
 
 2. **Inter-Host Forwarding & Transit Isolation (`FORWARD` Chain on Titan)**:
    - **Trusted Admin Workstations (`ixo`)**: Permitted to route transit traffic through Titan to other WireGuard clients or LAN devices.
@@ -143,7 +143,7 @@ Private keys are managed with `ragenix` per [Secrets Management](secrets.md).
 - **Activation Isolation**: Each host activates only its own secret (`age.secrets.wireguard-${config.networking.hostName}`).
 - **NixOS vs. Non-NixOS (Fedora) & Mobile Clients**:
   - `titan` and `ixo` are declarative NixOS hosts: their WireGuard interfaces are configured by systemd at boot, requiring their private keys to exist at `/run/secrets/wireguard-<host>`. Hence, they are encrypted into `secrets/encrypted/` via `ragenix`.
-  - WireGuard is asymmetric cryptography (Curve25519). A peer **never** shares its private key with the server—`titan` only needs each client's `publicKey` in `lib/homelab-network.nix`.
+  - WireGuard is asymmetric cryptography (Curve25519). A peer **never** shares its private key with the server—`titan` only needs each client's `publicKey` in `lib/network.nix`.
   - Non-NixOS Linux clients (Fedora) and mobile clients (Android, iOS) store their private key locally (in NetworkManager, `/etc/wireguard/wg0.conf`, or the mobile OS keystore). Therefore, external client private keys are **never** added to `ragenix` or shared with Titan.
 
 ## NixOS Client
@@ -174,9 +174,9 @@ wg genkey | tee wg-private.key | wg pubkey > wg-public.key
 echo "Public Key (register this on Titan): $(cat wg-public.key)"
 ```
 
-### 2. Register Client in `lib/homelab-network.nix`
+### 2. Register Client in `lib/network.nix`
 
-In the `nixfiles` repository, add the client definition under `hosts` in `lib/homelab-network.nix`:
+In the `nixfiles` repository, add the client definition under `hosts` in `lib/network.nix`:
 
 ```nix
     dynabook = {
@@ -213,7 +213,7 @@ sudo wg show wg0 peers
 
 ### 4. Configure Client Connection on Fedora
 
-Create a client configuration file named `wg0.conf` (or `wg-homelab.conf`):
+Create a client configuration file named `wg0.conf` (or `wg-titan.conf`):
 
 ```ini
 [Interface]
@@ -310,7 +310,7 @@ To onboard a mobile client (such as an Android tablet) using the WireGuard Andro
    echo "Public Key: $TABLET_PUB"
    ```
 
-2. **Register Client in `lib/homelab-network.nix`**:
+2. **Register Client in `lib/network.nix`**:
 
    Add the client definition to the `hosts` attribute set:
 
@@ -362,7 +362,7 @@ To onboard a mobile client (such as an Android tablet) using the WireGuard Andro
    2. Tap the floating **`+`** (Add tunnel) button in the bottom right corner.
    3. Select **Scan from QR code**.
    4. Point the tablet camera at the QR code displayed in the terminal.
-   5. Enter a tunnel name (e.g., `homelab` or `titan`) and tap **Create Tunnel**.
+   5. Enter a tunnel name (e.g., `titan`) and tap **Create Tunnel**.
    6. Toggle the tunnel switch on to connect and test browsing to `http://vorbflix.home.vorburger.ch`.
 
 ## Diagnostics & Verification

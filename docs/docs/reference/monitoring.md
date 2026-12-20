@@ -5,15 +5,15 @@ This repository provides two modular services for system telemetry and monitorin
 ## Usage
 
 - **Grafana**: <https://grafana.home.vorburger.ch> (protected by Passkey SSO via Tinyauth + Pocket ID; see [Auth](#auth)).
-  Opening `/` navigates directly to the curated **Home** dashboard (`/d/homelab-home`).
-- **Curated Dashboards** (in the `Homelab` folder, generated declaratively from `modules/services/_monitoring-dashboards.nix`):
-  - **Home** (`/d/homelab-home`): Active problems & health strip (failed systemd units, firing alerts, ZFS pool health, max temp, critical & fixable CVEs), CPU, Memory, Network, Disk Throughput & IOPS (HDD vs SSD), and clean Disk Space Used (`/`, `/boot`, and `bardioc`).
-  - **Processes & Disk I/O** (`/d/homelab-processes`): Top processes by disk write/read throughput, CPU, RSS memory, and open FDs.
-  - **Temperatures & AMD GPU** (`/d/homelab-hardware`): All CPU, AMD GPU, NVMe, and SATA disk temperatures, all available `hwmon` fan speeds (GPU, laptop, NUC, motherboard), plus `nvtop`-style GPU busy %, VRAM usage, PPT power, clocks, and voltage.
-  - **ZFS & Storage** (`/d/homelab-zfs`): `bardioc` pool health, capacity, ARC size & hit ratio, and SMART disk health summary.
-  - **WireGuard** (`/d/homelab-wireguard`): Per-peer handshake age, cumulative bytes, and RX/TX bandwidth labeled with friendly `peer_name` values from `lib/homelab-network.nix`.
-  - **CVE Security Report** (`/d/homelab-cve`): Daily scan age, scanner errors, active CVEs by severity & actionability over time, and per-target breakdown (`titan`, `ixo`, `vinea`, etc.).
-  - **Prometheus** (`/d/homelab-prometheus`): TSDB block size vs. the 30 GB retention cap, WAL and head chunk storage footprint, active head series, sample ingest rate, compaction/WAL error counts, and per-target scrape duration and sample counts.
+  Opening `/` navigates directly to the curated **Home** dashboard (`/d/home`).
+- **Curated Dashboards** (in the `Infrastructure` folder, generated declaratively from `modules/services/_monitoring-dashboards.nix`):
+  - **Home** (`/d/home`): Active problems & health strip (failed systemd units, firing alerts, ZFS pool health, max temp, critical & fixable CVEs), CPU, Memory, Network, Disk Throughput & IOPS (HDD vs SSD), and clean Disk Space Used (`/`, `/boot`, and `bardioc`).
+  - **Processes & Disk I/O** (`/d/processes`): Top processes by disk write/read throughput, CPU, RSS memory, and open FDs.
+  - **Temperatures & AMD GPU** (`/d/hardware`): All CPU, AMD GPU, NVMe, and SATA disk temperatures, all available `hwmon` fan speeds (GPU, laptop, NUC, motherboard), plus `nvtop`-style GPU busy %, VRAM usage, PPT power, clocks, and voltage.
+  - **ZFS & Storage** (`/d/zfs`): `bardioc` pool health, capacity, ARC size & hit ratio, and SMART disk health summary.
+  - **WireGuard** (`/d/wireguard`): Per-peer handshake age, cumulative bytes, and RX/TX bandwidth labeled with friendly `peer_name` values from `lib/network.nix`.
+  - **CVE Security Report** (`/d/cve`): Daily scan age, scanner errors, active CVEs by severity & actionability over time, and per-target breakdown (`titan`, `ixo`, `vinea`, etc.).
+  - **Prometheus** (`/d/prometheus`): TSDB block size vs. the 30 GB retention cap, WAL and head chunk storage footprint, active head series, sample ingest rate, compaction/WAL error counts, and per-target scrape duration and sample counts.
 - **Reference Dashboards** (in the `Reference` folder): Community dashboards Node Exporter Full (`1860`, revision `45`) and SMART Disk Monitoring (`20204`, revision `1`), kept for deep ad-hoc exploration.
 - **Local endpoints on `titan`**:
   - Grafana: `http://127.0.0.1:3001` (non-default port to avoid colliding with the `enola2ui` dev server on `3000`).
@@ -41,17 +41,17 @@ Defined in `modules/services/metrics-exporter.nix`. Enabled by default on all ho
 
 Defined in `modules/services/monitoring.nix`. Enabled on `titan` via `modules/hosts/titan.nix`.
 
-- **Prometheus**: Listens on `http://127.0.0.1:9092` (configurable via `services.monitoring.prometheusPort`) with a **`15s` scrape and evaluation interval** (matching Grafana's `timeInterval = "15s"` so `rate(...[$__rate_interval])` panels never show `"No data"`), bounded to **`1y` / `30GB`** persisted TSDB blocks (`services.monitoring.prometheusRetentionTime` and `services.monitoring.prometheusRetentionSize`). Scrapes `prometheus` itself alongside `node`, `smartctl`, and (when enabled) `process`, `zfs`, and `wireguard` exporters. WireGuard targets apply `metric_relabel_configs` generated from `lib/homelab-network.nix` to map `public_key` to `peer_name`.
-- **Grafana**: Listens on `http://127.0.0.1:3001` (configurable via `services.monitoring.grafanaPort`), exposed via Caddy at `https://grafana.home.vorburger.ch` (`services.monitoring.hostName`). Provisioned declaratively with the `Prometheus` datasource (`uid: "prometheus"`), the `Homelab` folder (7 curated dashboards), and the `Reference` folder (community dashboards #1860 and #20204).
+- **Prometheus**: Listens on `http://127.0.0.1:9092` (configurable via `services.monitoring.prometheusPort`) with a **`15s` scrape and evaluation interval** (matching Grafana's `timeInterval = "15s"` so `rate(...[$__rate_interval])` panels never show `"No data"`), bounded to **`1y` / `30GB`** persisted TSDB blocks (`services.monitoring.prometheusRetentionTime` and `services.monitoring.prometheusRetentionSize`). Scrapes `prometheus` itself alongside `node`, `smartctl`, and (when enabled) `process`, `zfs`, and `wireguard` exporters. WireGuard targets apply `metric_relabel_configs` generated from `lib/network.nix` to map `public_key` to `peer_name`.
+- **Grafana**: Listens on `http://127.0.0.1:3001` (configurable via `services.monitoring.grafanaPort`), exposed via Caddy at `https://grafana.home.vorburger.ch` (`services.monitoring.hostName`). Provisioned declaratively with the `Prometheus` datasource (`uid: "prometheus"`), the `Infrastructure` folder (7 curated dashboards), and the `Reference` folder (community dashboards #1860 and #20204).
 
 ## Background
 
 ### Auth
 
-Grafana uses Caddy's `(homelab_auth)` snippet (Tinyauth `forward_auth` + Pocket ID Passkey SSO) together with Grafana `[auth.proxy]` rather than native Pocket ID OIDC (`auth.generic_oauth`):
+Grafana uses Caddy's `(sso_auth)` snippet (Tinyauth `forward_auth` + Pocket ID Passkey SSO) together with Grafana `[auth.proxy]` rather than native Pocket ID OIDC (`auth.generic_oauth`):
 
 - Reuses the exact same Passkey SSO session as `vaish.home.vorburger.ch` and `hello.home.vorburger.ch` (see [sso.md](sso.md)) with zero manual Pocket ID OIDC client setup and zero additional `.age` secrets.
-- Caddy strips client-supplied `Remote-*` headers inside `route { import homelab_auth ... }` and injects trusted `Remote-User`, `Remote-Email`, and `Remote-Name` headers.
+- Caddy strips client-supplied `Remote-*` headers inside `route { import sso_auth ... }` and injects trusted `Remote-User`, `Remote-Email`, and `Remote-Name` headers.
 - Grafana's `[auth.proxy]` only trusts `127.0.0.1, ::1`, auto-provisions the signed-in user as `Admin`, disables Grafana's login form, basic auth, and default initial `admin` user, and redirects sign-out to Tinyauth's `/logout`.
 - Native Pocket ID OIDC remains an easy future option if multi-user OIDC group-to-role mapping or direct API/mobile OIDC flows are ever needed.
 
@@ -80,7 +80,7 @@ Grafana uses Caddy's `(homelab_auth)` snippet (Tinyauth `forward_auth` + Pocket 
 | **Prometheus / Alertmanager Integration** | First-class NixOS module `services.prometheus.alertmanager-ntfy` (priorities, tags, titles).                                      | First-class NixOS module `services.prometheus.alertmanager-gotify-bridge`.                       | Built directly into Alertmanager (`pushover_configs`, no bridge). |
 | **Reuse for CLI / Scripts**               | Trivial — single `curl -d "msg" https://.../topic` with Bearer token, plus attachments and actions.                               | Simple REST POST, requires pre-created per-app tokens in web UI.                                 | Simple REST POST with user + app API keys.                        |
 
-Key homelab trade-offs:
+Key trade-offs:
 
 - **"Who watches the watchman?"** A self-hosted `ntfy` server on `titan` handles all live `titan` alerts (failed systemd units, ZFS/SMART errors, high temps, disk full, CVE escalations) with full sovereignty; if `titan` itself loses power or internet, dead-man's-switch detection would require a separate external check.
 - **Network exposure:** `https://ntfy.home.vorburger.ch` stays reachable **only over LAN and WireGuard** (never exposed to the public internet) and enforces `auth-default-access: deny-all` with Bearer token auth so untrusted WireGuard peers cannot read or publish topics.
@@ -92,19 +92,19 @@ Key homelab trade-offs:
 Prometheus defaults to `15d` retention with no size cap when neither retention flag is set. `services.monitoring` now configures **both** `retentionTime = "1y"` and `--storage.tsdb.retention.size=30GB` (whichever threshold is reached first prunes the oldest full TSDB blocks).
 
 - **Why `30GB` (with headroom):** `--storage.tsdb.retention.size` caps persisted TSDB blocks only (binary base-2 suffixes: `B`, `KB`, `MB`, `GB`, `TB`, `PB`, `EB`) and excludes the Write-Ahead Log (`wal/`), `chunks_head/`, and temporary compaction overlap. Leave ~15–20% headroom, so a `30GB` cap peaks around ~`36GB` on disk.
-- **Homelab sizing math at `15s` scrape interval:** Prometheus Gorilla/XOR compression stores ~1.5–2 bytes/sample (including index overhead). With ~3,000–5,000 active series on `titan` (5,760 samples/series/day), raw `15s` retention consumes ~45 MB/day (~1.4 GB/month, ~10–17 GB/year after compaction). A `30GB` cap leaves room for ~1 full year even after adding `ixo` and another host (~30–40 GB/year total).
+- **Sizing math at `15s` scrape interval:** Prometheus Gorilla/XOR compression stores ~1.5–2 bytes/sample (including index overhead). With ~3,000–5,000 active series on `titan` (5,760 samples/series/day), raw `15s` retention consumes ~45 MB/day (~1.4 GB/month, ~10–17 GB/year after compaction). A `30GB` cap leaves room for ~1 full year even after adding `ixo` and another host (~30–40 GB/year total).
 - **Why NVMe SSD instead of `bardioc` ZFS HDDs:** Live TSDB stays on `titan`'s NVMe root drive (`/var/lib/prometheus2`, `ext4`) rather than the `bardioc` HDD mirror because Prometheus writes WAL segments continuously every 15s (keeping spinning drives busy), and `bardioc` is encrypted with `keylocation=prompt` and mounted `nofail` (`neededForBoot = false`), so keeping Prometheus on `/` keeps monitoring boot-independent.
 
 #### Long-Term Retention & Downsampling Comparison
 
-| Option                                           | Native Auto-Downsampling (FOSS)? | Homelab Fit & Trade-Offs                                                                                                                                                                                                                                                                          |
+| Option                                           | Native Auto-Downsampling (FOSS)? | Fit & Trade-Offs                                                                                                                                                                                                                                                                                  |
 | :----------------------------------------------- | :------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Vanilla Prometheus** (`services.prometheus`)   | No (drops oldest raw blocks)     | Simplest option with zero extra daemons; bounded `1y` / `30GB` raw retention comfortably covers current homelab needs.                                                                                                                                                                            |
+| **Vanilla Prometheus** (`services.prometheus`)   | No (drops oldest raw blocks)     | Simplest option with zero extra daemons; bounded `1y` / `30GB` raw retention comfortably covers current needs.                                                                                                                                                                                    |
 | **Thanos** (`services.thanos`)                   | **Yes (Apache 2.0)**             | Monarch-style tiered downsampling (`raw` → `5m` after 40h → `1h` after 10d with independent per-tier retention). Supports local `FILESYSTEM` store (marked experimental) or S3-compatible object storage (e.g., Garage/MinIO); adds 4 extra daemons (Sidecar, Compactor, Store Gateway, Querier). |
 | **VictoriaMetrics** (`services.victoriametrics`) | **No (Enterprise-only)**         | Single binary with low RAM and ~2–4× tighter raw compression, but automatic downsampling (`-downsampling.period`) requires a commercial Enterprise license (not open source).                                                                                                                     |
-| **Grafana Mimir** (`services.mimir`)             | Yes                              | Built for multi-tenant SaaS scale; heavy RAM/CPU overkill for a single-node homelab.                                                                                                                                                                                                              |
+| **Grafana Mimir** (`services.mimir`)             | Yes                              | Built for multi-tenant SaaS scale; heavy RAM/CPU overkill for a single-node deployment.                                                                                                                                                                                                           |
 
-**Decision:** Keep vanilla **Prometheus** on NVMe SSD with bounded `1y` / `30GB` retention and self-monitoring (`/d/homelab-prometheus`) now; use **Thanos** (not VictoriaMetrics) if Monarch-style multi-year downsampling is ever needed.
+**Decision:** Keep vanilla **Prometheus** on NVMe SSD with bounded `1y` / `30GB` retention and self-monitoring (`/d/prometheus`) now; use **Thanos** (not VictoriaMetrics) if Monarch-style multi-year downsampling is ever needed.
 
 ### Backups
 
@@ -128,7 +128,7 @@ Neither Prometheus TSDB (`/var/lib/prometheus2`) nor Grafana (`/var/lib/grafana`
   - Deploy NixOS `services.thanos` (`sidecar`, `compact` with `--retention.resolution-raw=30d`, `--retention.resolution-5m=1y`, `--retention.resolution-1h=0d`, `store`, and `query` with `--query.auto-downsampling`) backed by a local `FILESYSTEM` store or S3-compatible object storage (e.g., Garage/MinIO) on `bardioc`.
   - Do **not** use VictoriaMetrics OSS for downsampling, since its automatic downsampling feature is Enterprise-only.
 - Add an Intel PMU GPU exporter (e.g., `drm-exporter`, not yet packaged in `nixpkgs`) for ThinkPad (`ixo`) and Intel NUC (`vinea`) integrated GPUs.
-- Add a myStrom Power Meter scraper/exporter and Grafana dashboard for tracking homelab power consumption (watts / kWh).
+- Add a myStrom Power Meter scraper/exporter and Grafana dashboard for tracking server power consumption (watts / kWh).
 - Configure explicit `services.prometheus.exporters.smartctl.devices` where needed (and review other [NixOS Prometheus exporters](https://nixos.org/manual/nixos/stable/#module-services-prometheus-exporters)).
 - Multi-host scraping: scrape `ixo` (and other hosts) over WireGuard (`10.25.75.x`).
 - Grafana backup: add `services.backup.jobs.grafana` on `titan` if we start storing non-provisioned state (manual dashboards, users, or UI-managed alerts).

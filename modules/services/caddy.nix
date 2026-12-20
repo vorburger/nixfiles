@@ -14,7 +14,7 @@ in
 lib.recursiveUpdate secret {
   flake.nixosModules.caddy-extra = mkService {
     name = "caddy-extra";
-    description = "Caddy web server for homelab";
+    description = "Caddy reverse proxy and web server";
     content =
       {
         config,
@@ -44,7 +44,7 @@ lib.recursiveUpdate secret {
             # Reusable forward_auth snippet backed by Tinyauth + Pocket ID.
             # IMPORTANT: Always import inside a `route { ... }` block so stripping
             # client-supplied Remote-* headers runs strictly before `forward_auth`.
-            (homelab_auth) {
+            (sso_auth) {
               import strip_remote_headers
               forward_auth ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port} {
                 uri /api/auth/caddy
@@ -59,7 +59,7 @@ lib.recursiveUpdate secret {
                 if config.services.tinyauth-extra.enable then
                   ''
                     route {
-                      import homelab_auth
+                      import sso_auth
                       header Content-Type "text/plain; charset=utf-8"
                       respond <<EOF
                       hello, caddy!
@@ -103,7 +103,7 @@ lib.recursiveUpdate secret {
                     }
                     handle {
                       route {
-                        import homelab_auth
+                        import sso_auth
                         handle {
                           @enola_backend path /v1/* /widget/* /ws
                           handle @enola_backend {
@@ -151,7 +151,7 @@ lib.recursiveUpdate secret {
                 if config.services.tinyauth-extra.enable then
                   ''
                     route {
-                      import homelab_auth
+                      import sso_auth
                       reverse_proxy 127.0.0.1:${toString config.services.monitoring.grafanaPort}
                     }
                   ''
@@ -161,7 +161,7 @@ lib.recursiveUpdate secret {
                   '';
             })
           ];
-          # Auth: Passkey SSO via Pocket ID (id.home.vorburger.ch) + Tinyauth (auth.home.vorburger.ch) + (homelab_auth);
+          # Auth: Passkey SSO via Pocket ID (id.home.vorburger.ch) + Tinyauth (auth.home.vorburger.ch) + (sso_auth);
           # wired on hello.home.vorburger.ch, vaish.home.vorburger.ch, and grafana.home.vorburger.ch.
           # TODO Services overview welcome sort of page; static, or auto-generated?
           # TODO http://localhost/ should show ^^^ it

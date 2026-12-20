@@ -1,7 +1,7 @@
 let
   inherit (import ../../lib/mk-secret.nix) mkSecret;
   inherit (import ../../lib/mk-service.nix) mkService;
-  network = import ../../lib/homelab-network.nix;
+  network = import ../../lib/network.nix;
   mkDashboards = import ./_monitoring-dashboards.nix;
   secret = mkSecret {
     name = "grafana";
@@ -150,7 +150,7 @@ lib.recursiveUpdate secret {
               disable_initial_admin_creation = true;
             };
             users = {
-              home_page = "/d/homelab-home";
+              home_page = "/d/home";
             }
             // lib.optionalAttrs useProxyAuth {
               auto_assign_org_role = "Admin";
@@ -200,11 +200,11 @@ lib.recursiveUpdate secret {
             };
             dashboards.settings.providers = [
               {
-                name = "Homelab";
-                folder = "Homelab";
+                name = "Infrastructure";
+                folder = "Infrastructure";
                 type = "file";
                 disableDeletion = true;
-                options.path = pkgs.linkFarm "grafana-homelab-dashboards" (
+                options.path = pkgs.linkFarm "grafana-dashboards" (
                   lib.mapAttrsToList (name: path: { inherit name path; }) curatedDashboards
                 );
               }
@@ -376,7 +376,7 @@ lib.recursiveUpdate secret {
                   exit 1
                 fi
 
-                for uid in homelab-home homelab-processes homelab-hardware homelab-zfs homelab-wireguard homelab-cve homelab-prometheus; do
+                for uid in home processes hardware zfs wireguard cve prometheus; do
                   if ! echo "$dash_json" | jq -e --arg uid "$uid" 'any(.[]; .uid == $uid)' >/dev/null; then
                     echo "Missing expected dashboard UID: $uid" >&2
                     echo "$dash_json" >&2

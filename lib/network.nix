@@ -1,4 +1,4 @@
-# Homelab Network Configuration
+# Network Configuration
 # Single source of truth for hostnames, LAN IPs, WireGuard IPs, and public keys.
 {
   domain = "home.vorburger.ch";
@@ -10,7 +10,7 @@
     ipv6 = "fd25:75::/64";
   };
 
-  # Host definitions across the homelab network
+  # Host definitions across the private network
   hosts = {
     titan = {
       role = "server";

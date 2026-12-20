@@ -1,4 +1,4 @@
-# Homelab Passkey SSO (Pocket ID + Tinyauth + Caddy)
+# Passkey SSO (Pocket ID + Tinyauth + Caddy)
 
 This document describes the self-hosted Passkey (WebAuthn) Single Sign-On stack for `*.home.vorburger.ch`, configured via `modules/services/pocket-id-extra.nix`, `modules/services/tinyauth-extra.nix`, and `modules/services/caddy.nix`.
 
@@ -15,12 +15,12 @@ This document describes the self-hosted Passkey (WebAuthn) Single Sign-On stack 
    - Configured with `AUTH_SECURECOOKIE = true`, `AUTH_TRUSTEDPROXIES = "127.0.0.1/32,::1/128"`, and `OAUTH_AUTOREDIRECT = "pocketid"` so unauthenticated browser visits jump directly to Pocket ID Passkey sign-in.
    - OIDC client credentials are loaded via systemd `EnvironmentFile` from `/run/secrets/tinyauth-env` (`secrets/encrypted/tinyauth-env.age`).
 
-3. **Caddy `(homelab_auth)` Snippet & Protected Virtual Hosts**:
-   - Caddy defines reusable `(strip_remote_headers)` and `(homelab_auth)` snippets when `services.tinyauth-extra.enable = true`.
-   - `https://hello.home.vorburger.ch` is protected by `(homelab_auth)` and echoes `"hello, caddy!"` along with the injected `Remote-User`, `Remote-Name`, `Remote-Email`, `Remote-Groups`, and `Remote-Sub` headers so the full Passkey + `forward_auth` flow can be verified independently.
-   - `https://vaish.home.vorburger.ch` is protected by `(homelab_auth)` (with `/v1/*` `X-API-Key` requests bypassing interactive browser SSO while still stripping forged `Remote-*` headers) and passes `X-Origin-Secret` from `/run/secrets/enola-origin-secret` to Enola2 (see [enola.md](enola.md)).
-   - `https://grafana.home.vorburger.ch` is protected by `(homelab_auth)` and wired into Grafana `[auth.proxy]` (see [monitoring.md](monitoring.md#auth)).
-   - `https://vorbflix.home.vorburger.ch` (Jellyfin) and `https://seerr.home.vorburger.ch` (Seerr) intentionally do **not** use `(homelab_auth)` so native apps and existing built-in user accounts keep working untouched.
+3. **Caddy `(sso_auth)` Snippet & Protected Virtual Hosts**:
+   - Caddy defines reusable `(strip_remote_headers)` and `(sso_auth)` snippets when `services.tinyauth-extra.enable = true`.
+   - `https://hello.home.vorburger.ch` is protected by `(sso_auth)` and echoes `"hello, caddy!"` along with the injected `Remote-User`, `Remote-Name`, `Remote-Email`, `Remote-Groups`, and `Remote-Sub` headers so the full Passkey + `forward_auth` flow can be verified independently.
+   - `https://vaish.home.vorburger.ch` is protected by `(sso_auth)` (with `/v1/*` `X-API-Key` requests bypassing interactive browser SSO while still stripping forged `Remote-*` headers) and passes `X-Origin-Secret` from `/run/secrets/enola-origin-secret` to Enola2 (see [enola.md](enola.md)).
+   - `https://grafana.home.vorburger.ch` is protected by `(sso_auth)` and wired into Grafana `[auth.proxy]` (see [monitoring.md](monitoring.md#auth)).
+   - `https://vorbflix.home.vorburger.ch` (Jellyfin) and `https://seerr.home.vorburger.ch` (Seerr) intentionally do **not** use `(sso_auth)` so native apps and existing built-in user accounts keep working untouched.
 
 ## Initial Setup Checklist (on `titan`)
 
@@ -62,12 +62,12 @@ After enabling `services.pocket-id-extra` and `services.tinyauth-extra` and swit
 
 ## Protecting Caddy Virtual Hosts
 
-Always import `(homelab_auth)` inside a **`route { ... }`** block. Caddy's default directive order runs `forward_auth` _before_ `request_header`, so without `route { ... }`, stripping client-supplied `Remote-*` headers would execute _after_ `forward_auth` and erase the trusted headers copied from Tinyauth:
+Always import `(sso_auth)` inside a **`route { ... }`** block. Caddy's default directive order runs `forward_auth` _before_ `request_header`, so without `route { ... }`, stripping client-supplied `Remote-*` headers would execute _after_ `forward_auth` and erase the trusted headers copied from Tinyauth:
 
 ```caddyfile
 app.home.vorburger.ch {
   route {
-    import homelab_auth
+    import sso_auth
     reverse_proxy 127.0.0.1:8080
   }
 }

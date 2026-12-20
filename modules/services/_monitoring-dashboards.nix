@@ -1,4 +1,4 @@
-# Curated declarative Grafana dashboards for homelab monitoring.
+# Curated declarative Grafana dashboards for infrastructure monitoring.
 # Prefixed with `_` so import-tree does not auto-import it as a flake-parts module.
 { pkgs }:
 let
@@ -28,43 +28,43 @@ let
     {
       title = "Home";
       type = "link";
-      url = "/d/homelab-home";
+      url = "/d/home";
       icon = "dashboard";
     }
     {
       title = "Processes & I/O";
       type = "link";
-      url = "/d/homelab-processes";
+      url = "/d/processes";
       icon = "bolt";
     }
     {
       title = "Temps & GPU";
       type = "link";
-      url = "/d/homelab-hardware";
+      url = "/d/hardware";
       icon = "info";
     }
     {
       title = "ZFS & Storage";
       type = "link";
-      url = "/d/homelab-zfs";
+      url = "/d/zfs";
       icon = "database";
     }
     {
       title = "WireGuard";
       type = "link";
-      url = "/d/homelab-wireguard";
+      url = "/d/wireguard";
       icon = "cloud";
     }
     {
       title = "CVE Report";
       type = "link";
-      url = "/d/homelab-cve";
+      url = "/d/cve";
       icon = "doc";
     }
     {
       title = "Prometheus";
       type = "link";
-      url = "/d/homelab-prometheus";
+      url = "/d/prometheus";
       icon = "database";
     }
   ];
@@ -75,7 +75,7 @@ let
       title,
       panels,
       templating ? [ instanceVar ],
-      tags ? [ "homelab" ],
+      tags ? [ "infrastructure" ],
     }:
     pkgs.writeText "${uid}.json" (
       builtins.toJSON {
@@ -446,8 +446,8 @@ let
   prop = id: value: { inherit id value; };
 in
 {
-  "homelab-home.json" = mkDashboard {
-    uid = "homelab-home";
+  "home.json" = mkDashboard {
+    uid = "home";
     title = "Home";
     panels = [
       (mkRow {
@@ -513,7 +513,7 @@ in
         links = [
           {
             title = "ZFS & Storage";
-            url = "/d/homelab-zfs";
+            url = "/d/zfs";
           }
         ];
       })
@@ -541,7 +541,7 @@ in
         links = [
           {
             title = "Temperatures & AMD GPU";
-            url = "/d/homelab-hardware";
+            url = "/d/hardware";
           }
         ];
       })
@@ -568,7 +568,7 @@ in
         links = [
           {
             title = "CVE Security Report";
-            url = "/d/homelab-cve";
+            url = "/d/cve";
           }
         ];
       })
@@ -591,7 +591,7 @@ in
         links = [
           {
             title = "CVE Security Report";
-            url = "/d/homelab-cve";
+            url = "/d/cve";
           }
         ];
       })
@@ -836,8 +836,8 @@ in
     ];
   };
 
-  "homelab-processes.json" = mkDashboard {
-    uid = "homelab-processes";
+  "processes.json" = mkDashboard {
+    uid = "processes";
     title = "Processes & Disk I/O";
     templating = [ ];
     panels = [
@@ -982,8 +982,8 @@ in
     ];
   };
 
-  "homelab-hardware.json" = mkDashboard {
-    uid = "homelab-hardware";
+  "hardware.json" = mkDashboard {
+    uid = "hardware";
     title = "Temperatures & AMD GPU";
     panels = [
       (mkRow {
@@ -1155,8 +1155,8 @@ in
     ];
   };
 
-  "homelab-zfs.json" = mkDashboard {
-    uid = "homelab-zfs";
+  "zfs.json" = mkDashboard {
+    uid = "zfs";
     title = "ZFS & Storage";
     templating = [ ];
     panels = [
@@ -1372,8 +1372,8 @@ in
     ];
   };
 
-  "homelab-wireguard.json" = mkDashboard {
-    uid = "homelab-wireguard";
+  "wireguard.json" = mkDashboard {
+    uid = "wireguard";
     title = "WireGuard";
     templating = [ ];
     panels = [
@@ -1468,8 +1468,8 @@ in
     ];
   };
 
-  "homelab-cve.json" = mkDashboard {
-    uid = "homelab-cve";
+  "cve.json" = mkDashboard {
+    uid = "cve";
     title = "CVE Security Report";
     templating = [ ];
     panels = [
@@ -1688,12 +1688,12 @@ in
     ];
   };
 
-  "homelab-prometheus.json" = mkDashboard {
-    uid = "homelab-prometheus";
+  "prometheus.json" = mkDashboard {
+    uid = "prometheus";
     title = "Prometheus";
     templating = [ ];
     tags = [
-      "homelab"
+      "infrastructure"
       "prometheus"
     ];
     panels = [

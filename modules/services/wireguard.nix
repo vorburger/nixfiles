@@ -1,7 +1,7 @@
 let
   inherit (import ../../lib/mk-secret.nix) mkSecret;
   inherit (import ../../lib/mk-service.nix) mkService;
-  network = import ../../lib/homelab-network.nix;
+  network = import ../../lib/network.nix;
 
   # Strict per-host secret rules: titan's host key cannot decrypt ixo's secret and vice versa
   secretTitan = mkSecret {
@@ -75,7 +75,7 @@ _: {
         secretName = "wireguard-${hostName}";
         currentHost =
           network.hosts.${hostName}
-            or (throw "Host '${hostName}' has services.wireguard enabled, but is not defined in lib/homelab-network.nix");
+            or (throw "Host '${hostName}' has services.wireguard enabled, but is not defined in lib/network.nix");
 
         # Separate client hosts from server host
         clients = lib.filterAttrs (_name: h: (h.role or "client") == "client") network.hosts;
