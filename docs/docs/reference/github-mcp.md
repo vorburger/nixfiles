@@ -100,4 +100,3 @@ When alerted by `notify-send`, `systemctl --user --failed`, a GitHub expiration 
 ## Further Reading
 
 - [Giving My AI Agent Its Own GitHub Identity (Without Giving Up My YubiKey)](https://blog3.vorburger.ch/security/github-ai-agent-identity/)
-- [Hardening GitHub MCP on NixOS with ragenix and systemd](https://blog3.vorburger.ch/security/github-mcp-nixos-hardening/)

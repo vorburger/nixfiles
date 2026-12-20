@@ -2097,23 +2097,46 @@ in
           })
         ];
       })
+      (mkTimeseries {
+        id = 6;
+        title = "Top 12 Processes — Open File Descriptors";
+        x = 0;
+        y = 16;
+        w = 24;
+        h = 8;
+        unit = "short";
+        min = 0;
+        decimals = 0;
+        targets = [
+          (mkTarget {
+            expr = "topk(12, namedprocess_namegroup_open_filedesc)";
+            legendFormat = "{{groupname}}";
+          })
+        ];
+      })
       (mkTable {
         id = 5;
         title = "Top Processes (Current Snapshot)";
         x = 0;
-        y = 16;
+        y = 24;
         w = 24;
         h = 10;
+        sortBy = [
+          {
+            displayName = "RAM (RSS)";
+            desc = true;
+          }
+        ];
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''topk(25, rate(namedprocess_namegroup_write_bytes_total{groupname!="systemd"}[1m]))'';
+            expr = ''sum by (groupname) (rate(namedprocess_namegroup_write_bytes_total{groupname!="systemd"}[1m]))'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "B";
-            expr = ''topk(25, rate(namedprocess_namegroup_read_bytes_total{groupname!="systemd"}[1m]))'';
+            expr = ''sum by (groupname) (rate(namedprocess_namegroup_read_bytes_total{groupname!="systemd"}[1m]))'';
             instant = true;
             format = "table";
           })
@@ -2125,19 +2148,19 @@ in
           })
           (mkTarget {
             refId = "D";
-            expr = ''namedprocess_namegroup_memory_bytes{memtype="resident"}'';
+            expr = ''sum by (groupname) (namedprocess_namegroup_memory_bytes{memtype="resident"})'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "E";
-            expr = "namedprocess_namegroup_num_procs";
+            expr = "sum by (groupname) (namedprocess_namegroup_num_procs)";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "F";
-            expr = "namedprocess_namegroup_open_filedesc";
+            expr = "sum by (groupname) (namedprocess_namegroup_open_filedesc)";
             instant = true;
             format = "table";
           })
@@ -2152,9 +2175,6 @@ in
             options = {
               excludeByName = {
                 Time = true;
-                instance = true;
-                job = true;
-                memtype = true;
               };
               renameByName = {
                 groupname = "Process";
@@ -2173,6 +2193,8 @@ in
           (fieldOverride "Read/s" [ (prop "unit" "Bps") ])
           (fieldOverride "CPU %" [ (prop "unit" "percent") ])
           (fieldOverride "RAM (RSS)" [ (prop "unit" "bytes") ])
+          (fieldOverride "Procs" [ (prop "decimals" 0) ])
+          (fieldOverride "Open FDs" [ (prop "decimals" 0) ])
         ];
       })
     ];

@@ -1038,11 +1038,16 @@ in
                     and (.dashboard.panels[] | select(.id == 2) |
                       (.targets[0].expr | contains("groupname!=\"systemd\""))
                       and ((.description // "") | length > 0))
+                    and (.dashboard.panels[] | select(.id == 6) |
+                      .type == "timeseries"
+                      and (.targets[0].expr | contains("namedprocess_namegroup_open_filedesc")))
                     and (.dashboard.panels[] | select(.id == 5) |
-                      (.targets[] | select(.refId == "A") | .expr | contains("groupname!=\"systemd\""))
+                      (.targets | length == 6)
+                      and all(.targets[]; .expr | contains("sum by (groupname)"))
+                      and (.targets[] | select(.refId == "A") | .expr | contains("groupname!=\"systemd\""))
                       and (.targets[] | select(.refId == "B") | .expr | contains("groupname!=\"systemd\"")))
                   ' >/dev/null; then
-                    echo "Processes dashboard failed checks for groupname!=\"systemd\" filter or panel descriptions on I/O panels" >&2
+                    echo "Processes dashboard failed checks for groupname!=\"systemd\" filter, panel descriptions, Open FDs timeseries panel 6, or sum by (groupname) merge safety on panel 5" >&2
                     echo "$processes_json" >&2
                     exit 1
                   fi
