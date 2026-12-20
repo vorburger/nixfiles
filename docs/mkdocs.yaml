@@ -1,5 +1,6 @@
 site_name: Learning ❄️ Nix Crash Course 🏃🏽‍➡️
 site_url: https://nixfiles.vorburger.ch
+dev_addr: localhost:18000
 repo_url: https://github.com/vorburger/nixfiles
 repo_name: vorburger/nixfiles
 edit_uri: edit/main/docs/docs/
@@ -23,6 +24,7 @@ nav:
           # TODO - tutorial/nixos-desktop-workstation/index.md
     # TODO - Nix Lang:
   - References:
+      - reference/index.md
       - reference/monitoring.md
       - reference/power.md
       - reference/tmp.md
@@ -65,8 +67,10 @@ nav:
       - contributing/channels.md
 
 theme:
+  custom_dir: overrides
   features:
     - navigation.footer
+    - navigation.indexes
     - content.action.edit
 
 markdown_extensions:

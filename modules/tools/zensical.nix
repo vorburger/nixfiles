@@ -2,7 +2,7 @@ _: {
   perSystem =
     { pkgs, self', ... }:
     let
-      watchCommand = "cd docs && ${pkgs.zensical}/bin/zensical serve -f mkdocs.yaml";
+      watchCommand = ''cd docs && exec ${pkgs.zensical}/bin/zensical serve -f mkdocs.yaml "$@"'';
       watchDescription = "Watch documentation with live-rebuilds";
     in
     {

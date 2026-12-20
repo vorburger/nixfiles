@@ -1,0 +1,6 @@
+# Repo-specific lychee exclusions merged on top of flakes/lychee/lychee.toml.
+exclude_path = [
+  # Zensical MiniJinja templates contain unrendered {{ ... }} expressions;
+  # the rendered HTML is checked by lychee-site during the documentation build.
+  '^(\./)?docs/overrides/',
+]

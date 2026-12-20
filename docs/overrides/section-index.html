@@ -1,0 +1,8 @@
+{% extends "main.html" %} {% block content %} {{ super() }} {% set section =
+page.ancestors | first %} {% if section and section.children %}
+<ul>
+  {% for item in section.children %} {% if item.url and item.url != page.url %}
+  <li><a href="{{ item.url | url }}">{{ item.title }}</a></li>
+  {% endif %} {% endfor %}
+</ul>
+{% endif %} {% endblock %}
