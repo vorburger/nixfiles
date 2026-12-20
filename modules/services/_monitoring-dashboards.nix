@@ -36,6 +36,12 @@ let
       icon = "dashboard";
     }
     {
+      title = "Systemd";
+      type = "link";
+      url = "/d/systemd";
+      icon = "bolt";
+    }
+    {
       title = "Processes & I/O";
       type = "link";
       url = "/d/processes";
@@ -413,6 +419,60 @@ let
       };
     };
 
+  mkAlertList =
+    {
+      id,
+      title,
+      x,
+      y,
+      w ? 24,
+      h ? 6,
+      datasource ? "Prometheus",
+      maxItems ? 20,
+      showInstances ? true,
+      links ? [ ],
+      stateFilter ? {
+        firing = true;
+        pending = true;
+        recovering = true;
+        noData = false;
+        normal = false;
+        error = true;
+      },
+    }:
+    {
+      inherit
+        id
+        title
+        links
+        ;
+      type = "alertlist";
+      gridPos = {
+        inherit
+          x
+          y
+          w
+          h
+          ;
+      };
+      options = {
+        inherit
+          datasource
+          maxItems
+          showInstances
+          stateFilter
+          ;
+        viewMode = "list";
+        groupMode = "default";
+        groupBy = [ ];
+        sortOrder = 3;
+        dashboardAlerts = false;
+        alertName = "";
+        alertInstanceLabelFilter = "";
+        showInactiveAlerts = false;
+      };
+    };
+
   zfsHealthMappings = [
     {
       type = "value";
@@ -465,6 +525,22 @@ let
     }
   ];
 
+  systemdSystemRunningMappings = [
+    {
+      type = "value";
+      options = {
+        "1" = {
+          text = "RUNNING";
+          color = "green";
+        };
+        "0" = {
+          text = "DEGRADED";
+          color = "red";
+        };
+      };
+    }
+  ];
+
   fieldOverride = name: props: {
     matcher = {
       id = "byName";
@@ -486,27 +562,10 @@ in
         y = 0;
       })
       (mkStat {
-        id = 2;
-        title = "Failed Systemd Units";
-        expr = ''count(max by (instance, name) ((max_over_time(node_systemd_unit_state{instance=~"$instance",state="failed"}[2m]) == 1) or on(instance, name) (systemd_unit_failed{instance=~"$instance"} == 1))) or vector(0)'';
-        x = 0;
-        y = 1;
-        thresholds = [
-          {
-            color = "green";
-            value = null;
-          }
-          {
-            color = "red";
-            value = 1;
-          }
-        ];
-      })
-      (mkStat {
         id = 3;
         title = "Firing Alerts";
         expr = ''count(ALERTS{alertstate="firing"}) or vector(0)'';
-        x = 4;
+        x = 0;
         y = 1;
         thresholds = [
           {
@@ -524,7 +583,7 @@ in
         id = 4;
         title = "ZFS Pool Health";
         expr = "max(zfs_pool_health)";
-        x = 8;
+        x = 4;
         y = 1;
         mappings = zfsHealthMappings;
         thresholds = [
@@ -539,6 +598,34 @@ in
           {
             color = "red";
             value = 2;
+          }
+        ];
+        links = [
+          {
+            title = "ZFS & Storage";
+            url = "/d/zfs";
+          }
+        ];
+      })
+      (mkStat {
+        id = 2;
+        title = "Max Disk Used";
+        expr = ''max(((1 - (node_filesystem_avail_bytes{instance=~"$instance",mountpoint=~"/|/boot"} / node_filesystem_size_bytes{instance=~"$instance",mountpoint=~"/|/boot"})) * 100) or ((zfs_pool_allocated_bytes / zfs_pool_size_bytes) * 100))'';
+        x = 8;
+        y = 1;
+        unit = "percent";
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 75;
+          }
+          {
+            color = "red";
+            value = 85;
           }
         ];
         links = [
@@ -577,10 +664,33 @@ in
         ];
       })
       (mkStat {
+        id = 7;
+        title = "Fixable CVEs";
+        expr = ''sum(cve_report_vulnerabilities{actionability="fixable_by_lock_update"})'';
+        x = 16;
+        y = 1;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "blue";
+            value = 1;
+          }
+        ];
+        links = [
+          {
+            title = "CVE Security Report";
+            url = "/d/cve";
+          }
+        ];
+      })
+      (mkStat {
         id = 6;
         title = "Critical CVEs";
         expr = ''sum(cve_report_vulnerabilities{severity="critical"})'';
-        x = 16;
+        x = 20;
         y = 1;
         thresholds = [
           {
@@ -603,97 +713,13 @@ in
           }
         ];
       })
-      (mkStat {
-        id = 7;
-        title = "Fixable CVEs";
-        expr = ''sum(cve_report_vulnerabilities{actionability="fixable_by_lock_update"})'';
-        x = 20;
-        y = 1;
-        thresholds = [
-          {
-            color = "green";
-            value = null;
-          }
-          {
-            color = "blue";
-            value = 1;
-          }
-        ];
-        links = [
-          {
-            title = "CVE Security Report";
-            url = "/d/cve";
-          }
-        ];
-      })
-      (mkTable {
-        id = 8;
-        title = "Failed Systemd Units";
+      (mkAlertList {
+        id = 9;
+        title = "Active Alerts";
         x = 0;
         y = 5;
-        w = 12;
+        w = 24;
         h = 6;
-        noValue = "No failed systemd units";
-        targets = [
-          (mkTarget {
-            expr = ''max by (instance, name) ((max_over_time(node_systemd_unit_state{instance=~"$instance",state="failed"}[2m]) == 1) or on(instance, name) (systemd_unit_failed{instance=~"$instance"} == 1))'';
-            instant = true;
-            format = "table";
-          })
-        ];
-        transformations = [
-          {
-            id = "organize";
-            options = {
-              excludeByName = {
-                Time = true;
-                __name__ = true;
-                Value = true;
-                job = true;
-                state = true;
-                type = true;
-              };
-              renameByName = {
-                name = "Unit";
-                instance = "Host";
-              };
-            };
-          }
-        ];
-      })
-      (mkTable {
-        id = 9;
-        title = "Firing Alerts";
-        x = 12;
-        y = 5;
-        w = 12;
-        h = 6;
-        noValue = "No firing alerts";
-        targets = [
-          (mkTarget {
-            expr = ''ALERTS{alertstate="firing"}'';
-            instant = true;
-            format = "table";
-          })
-        ];
-        transformations = [
-          {
-            id = "organize";
-            options = {
-              excludeByName = {
-                Time = true;
-                __name__ = true;
-                Value = true;
-                alertstate = true;
-              };
-              renameByName = {
-                alertname = "Alert";
-                severity = "Severity";
-                instance = "Host";
-              };
-            };
-          }
-        ];
         links = firingAlertsLinks;
       })
       (mkRow {
@@ -863,6 +889,185 @@ in
             legendFormat = "zfs:{{pool}}";
             instant = true;
           })
+        ];
+      })
+    ];
+  };
+
+  "systemd.json" = mkDashboard {
+    uid = "systemd";
+    title = "Systemd";
+    panels = [
+      (mkStat {
+        id = 1;
+        title = "System State";
+        expr = ''node_systemd_system_running{instance=~"$instance"}'';
+        x = 0;
+        y = 0;
+        w = 6;
+        h = 4;
+        mappings = systemdSystemRunningMappings;
+        thresholds = [
+          {
+            color = "red";
+            value = null;
+          }
+          {
+            color = "green";
+            value = 1;
+          }
+        ];
+      })
+      (mkStat {
+        id = 2;
+        title = "Failed Units";
+        expr = ''count(max by (instance, name) ((max_over_time(node_systemd_unit_state{instance=~"$instance",state="failed"}[2m]) == 1) or on(instance, name) (systemd_unit_failed{instance=~"$instance"} == 1))) or vector(0)'';
+        x = 6;
+        y = 0;
+        w = 6;
+        h = 4;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "red";
+            value = 1;
+          }
+        ];
+      })
+      (mkStat {
+        id = 3;
+        title = "Active Units";
+        expr = ''node_systemd_units{instance=~"$instance",state="active"}'';
+        x = 12;
+        y = 0;
+        w = 6;
+        h = 4;
+      })
+      (mkStat {
+        id = 4;
+        title = "Activating / Deactivating";
+        expr = ''(node_systemd_units{instance=~"$instance",state="activating"} or vector(0)) + (node_systemd_units{instance=~"$instance",state="deactivating"} or vector(0))'';
+        x = 18;
+        y = 0;
+        w = 6;
+        h = 4;
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 1;
+          }
+        ];
+      })
+      (mkTable {
+        id = 5;
+        title = "Failed Systemd Units";
+        x = 0;
+        y = 4;
+        w = 24;
+        h = 8;
+        noValue = "No failed systemd units";
+        targets = [
+          (mkTarget {
+            expr = ''max by (instance, name) ((max_over_time(node_systemd_unit_state{instance=~"$instance",state="failed"}[2m]) == 1) or on(instance, name) (systemd_unit_failed{instance=~"$instance"} == 1))'';
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+                __name__ = true;
+                Value = true;
+              };
+              renameByName = {
+                name = "Unit";
+                instance = "Host";
+              };
+            };
+          }
+        ];
+      })
+      (mkTimeseries {
+        id = 6;
+        title = "Failed Units Over Time";
+        x = 0;
+        y = 12;
+        w = 12;
+        h = 8;
+        unit = "short";
+        min = 0;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = ''systemd_unit_failed_count{instance=~"$instance"}'';
+            legendFormat = "Failed (tracked)";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = ''node_systemd_units{instance=~"$instance",state="failed"}'';
+            legendFormat = "Failed (systemd raw)";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 7;
+        title = "Systemd Units by State";
+        x = 12;
+        y = 12;
+        w = 12;
+        h = 8;
+        unit = "short";
+        min = 0;
+        targets = [
+          (mkTarget {
+            expr = ''node_systemd_units{instance=~"$instance"}'';
+            legendFormat = "{{state}}";
+          })
+        ];
+      })
+      (mkTable {
+        id = 8;
+        title = "Activating & Deactivating Units";
+        x = 0;
+        y = 20;
+        w = 24;
+        h = 8;
+        noValue = "No units currently transitioning";
+        targets = [
+          (mkTarget {
+            expr = ''node_systemd_unit_state{instance=~"$instance",state=~"activating|deactivating"} == 1'';
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+                __name__ = true;
+                Value = true;
+                job = true;
+              };
+              renameByName = {
+                name = "Unit";
+                state = "State";
+                type = "Type";
+                instance = "Host";
+              };
+            };
+          }
         ];
       })
     ];

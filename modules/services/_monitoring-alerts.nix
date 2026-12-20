@@ -17,6 +17,8 @@ let
             annotations = {
               summary = "Scrape target {{ $labels.job }} is down on {{ $labels.instance }}";
               description = "Prometheus has not been able to scrape {{ $labels.job }} ({{ $labels.instance }}) for more than 5 minutes.";
+              __dashboardUid__ = "prometheus";
+              __panelId__ = "24";
             };
           }
           {
@@ -27,7 +29,9 @@ let
             labels.severity = "warning";
             annotations = {
               summary = "Systemd unit failed: {{ $labels.name }}";
-              description = "Systemd unit {{ $labels.name }} on {{ $labels.instance }} has been in failed state for more than 2 minutes.";
+              description = "Systemd unit {{ $labels.name }} on {{ $labels.instance }} has been in failed state for more than 2 minutes. Inspect logs with: journalctl -u {{ $labels.name }} -n 50 --no-pager";
+              __dashboardUid__ = "systemd";
+              __panelId__ = "5";
             };
           }
           {
@@ -38,6 +42,8 @@ let
             annotations = {
               summary = "ZFS pool {{ $labels.pool }} is unhealthy";
               description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} reported health code {{ $value }} (0 = ONLINE).";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "1";
             };
           }
           {
@@ -48,6 +54,8 @@ let
             annotations = {
               summary = "SMART failure on disk {{ $labels.device }}";
               description = "Disk {{ $labels.device }} on {{ $labels.instance }} is reporting a failing SMART health status.";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "8";
             };
           }
           {
@@ -58,6 +66,8 @@ let
             annotations = {
               summary = "Low disk space on {{ $labels.mountpoint }} ({{ $labels.instance }})";
               description = "Mountpoint {{ $labels.mountpoint }} on {{ $labels.instance }} has less than 15% free space remaining ({{ $value | humanizePercentage }}).";
+              __dashboardUid__ = "home";
+              __panelId__ = "17";
             };
           }
           {
@@ -68,6 +78,8 @@ let
             annotations = {
               summary = "Critical disk space on {{ $labels.mountpoint }} ({{ $labels.instance }})";
               description = "Mountpoint {{ $labels.mountpoint }} on {{ $labels.instance }} has less than 5% free space remaining ({{ $value | humanizePercentage }}).";
+              __dashboardUid__ = "home";
+              __panelId__ = "17";
             };
           }
           {
@@ -78,6 +90,8 @@ let
             annotations = {
               summary = "Low space on ZFS pool {{ $labels.pool }}";
               description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} has less than 15% free space remaining ({{ $value | humanizePercentage }}).";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "5";
             };
           }
           {
@@ -88,6 +102,8 @@ let
             annotations = {
               summary = "Critical space on ZFS pool {{ $labels.pool }}";
               description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} has less than 5% free space remaining ({{ $value | humanizePercentage }}).";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "5";
             };
           }
         ];
@@ -103,6 +119,8 @@ let
             annotations = {
               summary = "High CPU temperature on {{ $labels.instance }} ({{ $value }}°C)";
               description = "Sensor {{ $labels.chip }}/{{ $labels.sensor }} on {{ $labels.instance }} has been above 85°C for more than 5 minutes.";
+              __dashboardUid__ = "hardware";
+              __panelId__ = "2";
             };
           }
           {
@@ -113,6 +131,8 @@ let
             annotations = {
               summary = "High GPU temperature on {{ $labels.instance }} ({{ $value }}°C)";
               description = "AMD GPU sensor {{ $labels.sensor }} on {{ $labels.instance }} has been above 90°C for more than 5 minutes.";
+              __dashboardUid__ = "hardware";
+              __panelId__ = "3";
             };
           }
           {
@@ -123,6 +143,8 @@ let
             annotations = {
               summary = "High NVMe temperature on {{ $labels.instance }} ({{ $value }}°C)";
               description = "NVMe sensor {{ $labels.chip }}/{{ $labels.sensor }} on {{ $labels.instance }} has been above 65°C for more than 5 minutes.";
+              __dashboardUid__ = "hardware";
+              __panelId__ = "4";
             };
           }
           {
@@ -133,6 +155,8 @@ let
             annotations = {
               summary = "High HDD temperature on {{ $labels.device }} ({{ $value }}°C)";
               description = "Disk {{ $labels.device }} on {{ $labels.instance }} has been above 50°C for more than 5 minutes.";
+              __dashboardUid__ = "hardware";
+              __panelId__ = "4";
             };
           }
         ];
@@ -148,6 +172,8 @@ let
             annotations = {
               summary = "CVE report scan is stale on {{ $labels.instance }}";
               description = "The daily CVE report has not completed within the last 36 hours.";
+              __dashboardUid__ = "cve";
+              __panelId__ = "1";
             };
           }
           {
@@ -158,6 +184,8 @@ let
             annotations = {
               summary = "CVE report reported {{ $value }} scanner error(s)";
               description = "The latest CVE scan on {{ $labels.instance }} finished with {{ $value }} scanner error(s).";
+              __dashboardUid__ = "cve";
+              __panelId__ = "2";
             };
           }
           {
@@ -168,6 +196,8 @@ let
             annotations = {
               summary = "Critical CVE count increased by {{ $value }} in 24h";
               description = "Active critical vulnerability count increased compared to 24 hours ago. Inspect https://grafana.home.vorburger.ch/d/cve.";
+              __dashboardUid__ = "cve";
+              __panelId__ = "7";
             };
           }
           {
@@ -178,6 +208,8 @@ let
             annotations = {
               summary = "High fixable CVE count increased by {{ $value }} in 24h";
               description = "High-severity CVEs fixable by lock update increased compared to 24 hours ago. Inspect https://grafana.home.vorburger.ch/d/cve.";
+              __dashboardUid__ = "cve";
+              __panelId__ = "8";
             };
           }
         ];
@@ -193,6 +225,8 @@ let
             annotations = {
               summary = "Prometheus TSDB compaction failed";
               description = "Prometheus reported {{ $value }} failed TSDB compaction(s) in the last 3 hours.";
+              __dashboardUid__ = "prometheus";
+              __panelId__ = "6";
             };
           }
           {
@@ -203,6 +237,8 @@ let
             annotations = {
               summary = "Prometheus TSDB WAL truncation failed";
               description = "Prometheus reported {{ $value }} failed WAL truncation(s) in the last 3 hours.";
+              __dashboardUid__ = "prometheus";
+              __panelId__ = "6";
             };
           }
           {
@@ -213,6 +249,8 @@ let
             annotations = {
               summary = "Prometheus TSDB is above 85% of retention size limit";
               description = "Persisted TSDB blocks are at {{ $value | humanizePercentage }} of the configured retention size limit.";
+              __dashboardUid__ = "prometheus";
+              __panelId__ = "11";
             };
           }
         ];
@@ -267,6 +305,10 @@ let
             series = ''prometheus_tsdb_retention_limit_bytes{instance="127.0.0.1:9092"}'';
             values = "100+0x20";
           }
+          {
+            series = ''cve_report_errors{instance="127.0.0.1:9100"}'';
+            values = "2+0x10";
+          }
         ];
         alert_rule_test = [
           {
@@ -281,7 +323,9 @@ let
                 };
                 exp_annotations = {
                   summary = "Systemd unit failed: sanoid.service";
-                  description = "Systemd unit sanoid.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes.";
+                  description = "Systemd unit sanoid.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes. Inspect logs with: journalctl -u sanoid.service -n 50 --no-pager";
+                  __dashboardUid__ = "systemd";
+                  __panelId__ = "5";
                 };
               }
             ];
@@ -299,6 +343,8 @@ let
                 exp_annotations = {
                   summary = "ZFS pool bardioc is unhealthy";
                   description = "ZFS pool bardioc on 127.0.0.1:9134 reported health code 1 (0 = ONLINE).";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "1";
                 };
               }
             ];
@@ -316,6 +362,8 @@ let
                 exp_annotations = {
                   summary = "Low disk space on / (127.0.0.1:9100)";
                   description = "Mountpoint / on 127.0.0.1:9100 has less than 15% free space remaining (10%).";
+                  __dashboardUid__ = "home";
+                  __panelId__ = "17";
                 };
               }
               {
@@ -327,6 +375,8 @@ let
                 exp_annotations = {
                   summary = "Low disk space on /boot (127.0.0.1:9100)";
                   description = "Mountpoint /boot on 127.0.0.1:9100 has less than 15% free space remaining (4%).";
+                  __dashboardUid__ = "home";
+                  __panelId__ = "17";
                 };
               }
             ];
@@ -344,6 +394,8 @@ let
                 exp_annotations = {
                   summary = "Critical disk space on /boot (127.0.0.1:9100)";
                   description = "Mountpoint /boot on 127.0.0.1:9100 has less than 5% free space remaining (4%).";
+                  __dashboardUid__ = "home";
+                  __panelId__ = "17";
                 };
               }
             ];
@@ -362,6 +414,8 @@ let
                 exp_annotations = {
                   summary = "High CPU temperature on 127.0.0.1:9100 (90°C)";
                   description = "Sensor platform_coretemp_0/temp1 on 127.0.0.1:9100 has been above 85°C for more than 5 minutes.";
+                  __dashboardUid__ = "hardware";
+                  __panelId__ = "2";
                 };
               }
             ];
@@ -378,6 +432,26 @@ let
                 exp_annotations = {
                   summary = "Prometheus TSDB is above 85% of retention size limit";
                   description = "Persisted TSDB blocks are at 90% of the configured retention size limit.";
+                  __dashboardUid__ = "prometheus";
+                  __panelId__ = "11";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "6m";
+            alertname = "CveReportErrors";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                };
+                exp_annotations = {
+                  summary = "CVE report reported 2 scanner error(s)";
+                  description = "The latest CVE scan on 127.0.0.1:9100 finished with 2 scanner error(s).";
+                  __dashboardUid__ = "cve";
+                  __panelId__ = "2";
                 };
               }
             ];
@@ -439,6 +513,8 @@ let
                 exp_annotations = {
                   summary = "Critical CVE count increased by 2 in 24h";
                   description = "Active critical vulnerability count increased compared to 24 hours ago. Inspect https://grafana.home.vorburger.ch/d/cve.";
+                  __dashboardUid__ = "cve";
+                  __panelId__ = "7";
                 };
               }
             ];
@@ -455,6 +531,8 @@ let
                 exp_annotations = {
                   summary = "High fixable CVE count increased by 2 in 24h";
                   description = "High-severity CVEs fixable by lock update increased compared to 24 hours ago. Inspect https://grafana.home.vorburger.ch/d/cve.";
+                  __dashboardUid__ = "cve";
+                  __panelId__ = "8";
                 };
               }
             ];
@@ -487,7 +565,9 @@ let
                 };
                 exp_annotations = {
                   summary = "Systemd unit failed: example-timer.service";
-                  description = "Systemd unit example-timer.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes.";
+                  description = "Systemd unit example-timer.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes. Inspect logs with: journalctl -u example-timer.service -n 50 --no-pager";
+                  __dashboardUid__ = "systemd";
+                  __panelId__ = "5";
                 };
               }
             ];
@@ -505,7 +585,9 @@ let
                 };
                 exp_annotations = {
                   summary = "Systemd unit failed: example-timer.service";
-                  description = "Systemd unit example-timer.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes.";
+                  description = "Systemd unit example-timer.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes. Inspect logs with: journalctl -u example-timer.service -n 50 --no-pager";
+                  __dashboardUid__ = "systemd";
+                  __panelId__ = "5";
                 };
               }
             ];
@@ -547,7 +629,9 @@ let
                 };
                 exp_annotations = {
                   summary = "Systemd unit failed: enola-builder.service";
-                  description = "Systemd unit enola-builder.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes.";
+                  description = "Systemd unit enola-builder.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes. Inspect logs with: journalctl -u enola-builder.service -n 50 --no-pager";
+                  __dashboardUid__ = "systemd";
+                  __panelId__ = "5";
                 };
               }
             ];
@@ -566,7 +650,9 @@ let
                 };
                 exp_annotations = {
                   summary = "Systemd unit failed: enola-builder.service";
-                  description = "Systemd unit enola-builder.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes.";
+                  description = "Systemd unit enola-builder.service on 127.0.0.1:9100 has been in failed state for more than 2 minutes. Inspect logs with: journalctl -u enola-builder.service -n 50 --no-pager";
+                  __dashboardUid__ = "systemd";
+                  __panelId__ = "5";
                 };
               }
             ];
