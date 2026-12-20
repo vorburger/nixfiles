@@ -29,11 +29,11 @@
     "aifiles": {
       "flake": false,
       "locked": {
-        "lastModified": 1796258414,
-        "narHash": "sha256-iRs84v884Rhg5u6gURaqy0pG29iZSNrFBh3vqYwUDvM=",
+        "lastModified": 1797728215,
+        "narHash": "sha256-affftBE+mmDQWdGRUXAvyJiA5cUBMc1aXWLP/UYKpCo=",
         "owner": "vorburger",
         "repo": "aifiles",
-        "rev": "3e185d75e051b554879a7857a27c08b9f48da7cf",
+        "rev": "632fe2e4da7da26a54e247e714da544c009ae801",
         "type": "github"
       },
       "original": {
@@ -634,11 +634,11 @@
       },
       "locked": {
         "dir": "dotfiles/home-manager",
-        "lastModified": 1797700594,
-        "narHash": "sha256-2PnOa9SE642HUXTa1Yv22D9tCOLRpiW7SBs/nY/GamA=",
+        "lastModified": 1797727409,
+        "narHash": "sha256-EkU2+azl6zaP5dc2C7Ju43hXgYrc0/BxnSa8xsqXMIM=",
         "owner": "vorburger",
         "repo": "dotfiles",
-        "rev": "a8bc89a8e7d7a6f92cd8ce6f0c8820489df23e75",
+        "rev": "0f1c8c3c13d7668b2fe3a106e8d625fdd6c39991",
         "type": "github"
       },
       "original": {
