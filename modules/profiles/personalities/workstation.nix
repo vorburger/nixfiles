@@ -18,6 +18,7 @@
         pkgs.efibootmgr
         pkgs.ffmpeg
         pkgs.hdparm
+        pkgs.lm_sensors # sensors, sensors-detect
         pkgs.lsof
         pkgs.nvme-cli # https://man.archlinux.org/man/nvme.1
         pkgs.pciutils # lspci

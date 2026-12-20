@@ -41,10 +41,7 @@ mkHost {
         services.pocket-id-extra.enable = true;
         services.tinyauth-extra.enable = true;
         services.monitoring.enable = true;
-        services.metrics-exporter = {
-          enableDrm = true;
-          enableProcess = true;
-        };
+        services.metrics-exporter.enableDrm = true;
         services.enola = {
           enable = true;
           builder.enable = !vmTest;

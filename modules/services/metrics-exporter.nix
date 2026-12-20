@@ -26,7 +26,7 @@ in
         };
         enableProcess = lib.mkOption {
           type = lib.types.bool;
-          default = false;
+          default = true;
           description = "Enable prometheus-process-exporter for per-process CPU, memory, and disk I/O metrics.";
         };
         enableZfs = lib.mkOption {

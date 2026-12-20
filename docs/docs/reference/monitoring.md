@@ -31,7 +31,7 @@ Defined in `modules/services/metrics-exporter.nix`. Enabled by default on all ho
   services.metrics-exporter.smartctlDevices = [ "/dev/nvme0n1" ];
   ```
 
-- **`process-exporter`** (`127.0.0.1:9256`, `enableProcess = true` on `titan`): Per-process CPU, RSS memory, open FDs, and disk read/write bytes grouped by executable (`{{.Comm}}`). Runs non-root with `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE` so `/proc/<pid>/io` is readable across all services.
+- **`process-exporter`** (`127.0.0.1:9256`, `enableProcess = true` by default on all hosts): Per-process CPU, RSS memory, open FDs, and disk read/write bytes grouped by executable (`{{.Comm}}`). Runs non-root with `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE` so `/proc/<pid>/io` is readable across all services.
 - **`zfs-exporter`** (`127.0.0.1:9134`, `enableZfs` defaults to `config.services.zfs-extra.enable`): Pool health (`zfs_pool_health`), size, free, and allocated capacity.
 - **`wireguard-exporter`** (`127.0.0.1:9586`, `enableWireguard` defaults to `config.services.wireguard.enable`): Per-peer handshake delay (`wireguard_latest_handshake_delay_seconds`) and RX/TX byte counters.
 - **`cve-report` textfile integration** (`modules/services/cve-report.nix`): After each scan (including exit code `2` when vulnerabilities are found), `cve-findings-to-prom` atomically writes `cve-report.prom` with severity/actionability counts, per-target counts, patched/whitelisted totals, scanner errors, and scan timestamp. On boot/switch, `cve-report-prom-sync.service` syncs the existing `latest/findings.json` immediately.
@@ -54,6 +54,38 @@ Grafana uses Caddy's `(homelab_auth)` snippet (Tinyauth `forward_auth` + Pocket 
 - Grafana's `[auth.proxy]` only trusts `127.0.0.1, ::1`, auto-provisions the signed-in user as `Admin`, disables Grafana's login form, basic auth, and default initial `admin` user, and redirects sign-out to Tinyauth's `/logout`.
 - Native Pocket ID OIDC remains an easy future option if multi-user OIDC group-to-role mapping or direct API/mobile OIDC flows are ever needed.
 
+### Alerting & Notifications
+
+#### Alerting Engine: Prometheus Rules + Alertmanager vs. Grafana Unified Alerting
+
+| Aspect                                | Prometheus Rules + Alertmanager                                                                                         | Grafana Unified Alerting                                                             |
+| :------------------------------------ | :---------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------- |
+| **Declarative Nix / Git**             | Compact (~8 lines of PromQL YAML per rule).                                                                             | Verbose (~40–60 lines of internal `A/B/C` query pipeline YAML per rule).             |
+| **Build-time validation**             | Statically checked at build time by `promtool check rules`.                                                             | Not syntax-checked at Nix build time.                                                |
+| **UI & silencing**                    | Grafana still shows firing alerts (`ALERTS{alertstate="firing"}`) and manages silences via the Alertmanager datasource. | Everything lives natively inside Grafana; no extra daemon.                           |
+| **Future `perses.dev` compatibility** | Completely UI-independent — works with Grafana now and Perses later.                                                    | Tied to Grafana (Perses has no built-in alerting engine).                            |
+| **Notification receivers**            | Native SMTP, Telegram, Discord, Slack, Pushover, webhook (`alertmanager-ntfy` bridge for `ntfy`).                       | Native SMTP, Telegram, Discord, Slack, Pushover, direct webhooks (including `ntfy`). |
+
+**Decision:** Use **Prometheus alert rules + Alertmanager** for declarative `promtool`-validated rules and UI independence (ready for `perses.dev` later), while surfacing firing alerts on the Grafana Home dashboard and integrating Alertmanager as a Grafana datasource.
+
+#### Push Notifications: `ntfy` vs. Gotify vs. Pushover
+
+| Criterion                                 | **`ntfy`** (`services.ntfy-sh`)                                                                                                   | **Gotify** (`services.gotify-server`)                                                            | **Pushover**                                                      |
+| :---------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------- | :---------------------------------------------------------------- |
+| **Open Source & Cost**                    | Fully FOSS (Apache 2.0 / GPLv2), free.                                                                                            | Fully FOSS (MIT), free.                                                                          | Proprietary, closed-source; ~\$5 one-time per platform.           |
+| **Self-Hosted & Sovereign**               | Yes — self-host on `titan` (`ntfy.home.vorburger.ch`) or use hosted `ntfy.sh`.                                                    | Yes — self-hosted only.                                                                          | No — cloud-only; all payloads traverse Pushover's servers.        |
+| **Android & Google Independence**         | **Excellent.** F-Droid app uses direct WebSocket (zero Google FCM) and acts as a **UnifiedPush distributor** for other FOSS apps. | **Very good.** F-Droid app uses a persistent WebSocket (zero Google FCM); no native UnifiedPush. | Requires Google Play Services (FCM).                              |
+| **iOS Support**                           | Official app (self-hosted uses an opaque APNs wake-up ping and fetches payload directly from your server).                        | No official iOS app (third-party apps only).                                                     | Official app with native APNs & Do-Not-Disturb Critical Alerts.   |
+| **Prometheus / Alertmanager Integration** | First-class NixOS module `services.prometheus.alertmanager-ntfy` (priorities, tags, titles).                                      | First-class NixOS module `services.prometheus.alertmanager-gotify-bridge`.                       | Built directly into Alertmanager (`pushover_configs`, no bridge). |
+| **Reuse for CLI / Scripts**               | Trivial — single `curl -d "msg" https://.../topic` with Bearer token, plus attachments and actions.                               | Simple REST POST, requires pre-created per-app tokens in web UI.                                 | Simple REST POST with user + app API keys.                        |
+
+Key homelab trade-offs:
+
+- **"Who watches the watchman?"** A self-hosted `ntfy` server on `titan` handles all live `titan` alerts (failed systemd units, ZFS/SMART errors, high temps, disk full, CVE escalations) with full sovereignty; if `titan` itself loses power or internet, dead-man's-switch detection would require a separate external check.
+- **Network exposure:** `https://ntfy.home.vorburger.ch` stays reachable **only over LAN and WireGuard** (never exposed to the public internet) and enforces `auth-default-access: deny-all` with Bearer token auth so untrusted WireGuard peers cannot read or publish topics.
+
+**Decision:** Self-hosted **`ntfy`** (`services.ntfy-sh` + `services.prometheus.alertmanager-ntfy`).
+
 ### Backups
 
 Neither Prometheus TSDB (`/var/lib/prometheus2`) nor Grafana (`/var/lib/grafana`) is currently included in `services.backup` on `titan`. Prometheus configuration and Grafana datasources/dashboards are declaratively provisioned in Nix; revisit backups if stateful UI-created dashboards, UI-managed alerts, or long-term metrics retention become important.
@@ -67,7 +99,8 @@ Neither Prometheus TSDB (`/var/lib/prometheus2`) nor Grafana (`/var/lib/grafana`
     - Disk free space warning/critical (`< 15%` / `< 5%`) on `/`, `/boot`, and `bardioc` (including `/tmp` monitoring; see [tmp.md](tmp.md)).
     - Sustained high CPU, GPU, NVMe, and HDD temperatures (`>= 5m`).
     - Daily CVE report alerts (see [cve-report.md](cve-report.md)): scan staleness (`> 36h`), scanner errors, day-over-day increase in any Critical CVE, and day-over-day increase in High + `fixable_by_lock_update` CVEs.
-  - Record the **Grafana Alerting vs. Prometheus Alertmanager** and **ntfy vs. Gotify vs. Pushover** decision matrices under `## Background`.
+- Add an Intel PMU GPU exporter (e.g., `drm-exporter`, not yet packaged in `nixpkgs`) for ThinkPad (`ixo`) and Intel NUC (`vinea`) integrated GPUs.
+- Add a myStrom Power Meter scraper/exporter and Grafana dashboard for tracking homelab power consumption (watts / kWh).
 - Configure explicit `services.prometheus.exporters.smartctl.devices` where needed (and review other [NixOS Prometheus exporters](https://nixos.org/manual/nixos/stable/#module-services-prometheus-exporters)).
 - Multi-host scraping: scrape `ixo` (and other hosts) over WireGuard (`10.25.75.x`).
 - Grafana backup: add `services.backup.jobs.grafana` on `titan` if we start storing non-provisioned state (manual dashboards, users, or UI-managed alerts).
