@@ -9,7 +9,7 @@ together, and what to do when bumping channels.
 | File                             | What it controls                                                          |
 | -------------------------------- | ------------------------------------------------------------------------- |
 | `modules/tools/flake-file.nix`   | Declares the `nixpkgs` and `nixpkgs-stable` input URLs                    |
-| `modules/tools/home-manager.nix` | Declares the `home-manager` input URL                                     |
+| `modules/tools/home-manager.nix` | Declares the `home-manager` and `home-manager-stable` input URLs          |
 | `lib/mk-host.nix`                | `mkHost` accepts an optional `nixpkgs` arg (defaults to `inputs.nixpkgs`) |
 | `modules/hosts/titan.nix`        | Passes `nixpkgs = inputs.nixpkgs-stable` to `mkHost`                      |
 
@@ -32,11 +32,11 @@ current NixOS release cycle. For example, right after NixOS `26.05` was released
 master already said `26.11`, while both `nixos-unstable` and `nixos-26.05` still
 reported `system.nixos.release = "26.05"`.
 
-**Fix:** pin `home-manager` to the matching release branch in
+**Fix:** pin `home-manager-stable` to the matching release branch in
 `modules/tools/home-manager.nix`:
 
 ```nix
-flake-file.inputs.home-manager.url = "github:nix-community/home-manager/release-26.05";
+flake-file.inputs.home-manager-stable.url = "github:nix-community/home-manager/release-26.11";
 ```
 
 ## Checklist: bumping `nixpkgs-stable` to the next release
@@ -56,12 +56,12 @@ Say you want to move `titan` from `nixos-26.05` to `nixos-26.11`:
    nix run .#write-flake
    ```
 
-3. **Update the home-manager pin** in
+3. **Update the `home-manager-stable` pin** in
    `modules/tools/home-manager.nix` to
    the matching release branch:
 
    ```nix
-   flake-file.inputs.home-manager.url = "github:nix-community/home-manager/release-26.11";
+   flake-file.inputs.home-manager-stable.url = "github:nix-community/home-manager/release-26.11";
    ```
 
    Run `nix run .#write-flake` again afterwards.
@@ -69,13 +69,13 @@ Say you want to move `titan` from `nixos-26.05` to `nixos-26.11`:
 4. **Update the lock file:**
 
    ```bash
-   nix flake update nixpkgs-stable home-manager
+   nix flake update nixpkgs-stable home-manager-stable
    ```
 
 5. **Verify:**
 
    ```bash
-   nix flake check
+   nix develop --command nix-fast-build --fail-fast --flake .#checks.x86_64-linux
    ```
 
    Look out for any `Home Manager version X.Y and Nixpkgs version X.Z` warnings —
