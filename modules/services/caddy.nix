@@ -176,7 +176,7 @@ lib.recursiveUpdate secret {
           # TLS DNS challenge for Caddy's magic ACME (Let's Encrypt) certificates
           package = pkgs.caddy.withPlugins {
             plugins = [ "github.com/caddy-dns/googleclouddns@v1.1.0" ];
-            hash = "sha256-umFtfmCKlkDHOBcvd3TULodegnLkwg3wiD01q92qqLM=";
+            hash = "sha256-V95zdh5QKeyQrTuYhOB+oP1Qk3/wYLsFq25Nrzz2Feo=";
           };
           globalConfig = ''
             acme_dns googleclouddns {
