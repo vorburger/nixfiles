@@ -45,10 +45,30 @@ in
         };
 
         services.getty.loginProgram = "/run/current-system/sw/bin/login";
-        systemd.tmpfiles.rules = [
-          "d /bin 0755 root root -"
-          "L+ /bin/login - - - - /run/current-system/sw/bin/login"
-        ];
+        # Clean up the legacy /bin/login symlink (previously created via tmpfiles)
+        # and any leftover /.bin.tmp directory from a failed NixOS 27.05 usr-merge
+        # before `binsh` exchanges /bin -> usr/bin and expects the old /bin to be
+        # empty apart from `sh`.
+        system.activationScripts.binsh.deps = [ "cleanup-kmscon-bin-login" ];
+        system.activationScripts.cleanup-kmscon-bin-login = {
+          deps = [ "stdio" ];
+          text = ''
+            for login_link in /bin/login /usr/bin/login; do
+              if [ -L "$login_link" ] && [ "$(readlink "$login_link")" = "/run/current-system/sw/bin/login" ]; then
+                rm -f "$login_link"
+              fi
+            done
+            if [ -d /.bin.tmp ] && [ ! -L /.bin.tmp ]; then
+              if [ -L /.bin.tmp/login ] && [ "$(readlink /.bin.tmp/login)" = "/run/current-system/sw/bin/login" ]; then
+                rm -f /.bin.tmp/login
+              fi
+              if [ -L /.bin.tmp/bin ] && [ "$(readlink /.bin.tmp/bin)" = "usr/bin" ]; then
+                rm -f /.bin.tmp/bin
+              fi
+              rmdir --ignore-fail-on-non-empty /.bin.tmp
+            fi
+          '';
+        };
 
         # Ensure the kmscon service can see the wrappers
         systemd.services."kmscon@".path = [ "/run/wrappers" ];

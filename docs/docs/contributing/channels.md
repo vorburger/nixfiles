@@ -39,6 +39,14 @@ reported `system.nixos.release = "26.05"`.
 flake-file.inputs.home-manager-stable.url = "github:nix-community/home-manager/release-26.11";
 ```
 
+The mirror case also applies to the **unstable** hosts (`nixpkgs` +
+`home-manager` tracking `master`): whenever `nixos-unstable` crosses a release
+boundary (e.g. `26.11` → `27.05`), updating only `nixpkgs` leaves
+`home-manager` pinned to the previous release version in `flake.lock`. Update
+them together with `nix flake update nixpkgs home-manager` (or `./update.sh nixpkgs`,
+which automatically pairs `nixpkgs` with `home-manager` and `nixpkgs-stable` with
+`home-manager-stable`).
+
 ## Checklist: bumping `nixpkgs-stable` to the next release
 
 Say you want to move `titan` from `nixos-26.05` to `nixos-26.11`:

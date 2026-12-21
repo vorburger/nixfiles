@@ -6,7 +6,32 @@
 
 set -euo pipefail
 
-nix flake update "${1:-}"
+if [ "$#" -eq 0 ]; then
+  nix flake update
+else
+  inputs=("$@")
+  has_input() {
+    local target="$1"
+    local item
+    for item in "${inputs[@]}"; do
+      if [ "$item" = "$target" ]; then
+        return 0
+      fi
+    done
+    return 1
+  }
+
+  # Keep paired nixpkgs and home-manager inputs aligned across release boundaries
+  # (see docs/docs/contributing/channels.md).
+  if has_input "nixpkgs" && ! has_input "home-manager"; then
+    inputs+=("home-manager")
+  fi
+  if has_input "nixpkgs-stable" && ! has_input "home-manager-stable"; then
+    inputs+=("home-manager-stable")
+  fi
+
+  nix flake update "${inputs[@]}"
+fi
 nix run .#write-flake
 
 # Synchronize all sub-flakes to root nixfiles/flake.lock nixpkgs revision
