@@ -1,12 +1,13 @@
 let
   inherit (import ../../lib/mk-secret.nix) mkSecret;
   inherit (import ../../lib/mk-service.nix) mkService;
+  inherit (import ../../lib/network.nix) domain;
   secret = mkSecret {
     name = "caddy-gcp-sa";
     moduleName = "caddy-extra";
     mode = "0400";
-    owner = "caddy";
-    group = "caddy";
+    owner = "root";
+    group = "root";
     hosts = [ "titan" ];
   };
 in
@@ -23,6 +24,30 @@ lib.recursiveUpdate secret {
         ...
       }:
       lib.recursiveUpdate secret.flake.nixosModules.caddy-extra {
+        assertions = [
+          {
+            assertion = lib.all (v: v.useACMEHost != null || lib.hasPrefix "http://" v.hostName) (
+              lib.attrValues config.services.caddy.virtualHosts
+            );
+            message = "All HTTPS services.caddy.virtualHosts must set useACMEHost (e.g. \"${domain}\") because Caddy uses security.acme with auto_https disable_certs.";
+          }
+        ];
+
+        security.acme = {
+          acceptTerms = true;
+          certs.${domain} = {
+            extraDomainNames = [ "*.${domain}" ];
+            dnsProvider = "gcloud";
+            # Non-secret GCP project ID; credentials are passed via systemd LoadCredential below.
+            environmentFile = pkgs.writeText "acme-gcloud-env" ''
+              GCE_PROJECT=dns-vorburger
+            '';
+            credentialFiles = {
+              "GCE_SERVICE_ACCOUNT_FILE" = "/run/secrets/caddy-gcp-sa";
+            };
+          };
+        };
+
         # https://wiki.nixos.org/wiki/Caddy
         services.caddy = {
           enable = true;
@@ -55,115 +80,139 @@ lib.recursiveUpdate secret {
 
           virtualHosts = lib.mkMerge [
             {
-              "hello.home.vorburger.ch".extraConfig =
-                if config.services.tinyauth-extra.enable then
-                  ''
-                    route {
-                      import sso_auth
-                      header Content-Type "text/plain; charset=utf-8"
-                      respond <<EOF
-                      hello, caddy!
-                      Remote-User: {http.request.header.Remote-User}
-                      Remote-Name: {http.request.header.Remote-Name}
-                      Remote-Email: {http.request.header.Remote-Email}
-                      Remote-Groups: {http.request.header.Remote-Groups}
-                      Remote-Sub: {http.request.header.Remote-Sub}
-                      EOF 200
-                    }
-                  ''
-                else
-                  ''
-                    respond "hello, caddy!"
-                  '';
+              "hello.home.vorburger.ch" = {
+                useACMEHost = domain;
+                extraConfig =
+                  if config.services.tinyauth-extra.enable then
+                    ''
+                      route {
+                        import sso_auth
+                        header Content-Type "text/plain; charset=utf-8"
+                        respond <<EOF
+                        hello, caddy!
+                        Remote-User: {http.request.header.Remote-User}
+                        Remote-Name: {http.request.header.Remote-Name}
+                        Remote-Email: {http.request.header.Remote-Email}
+                        Remote-Groups: {http.request.header.Remote-Groups}
+                        Remote-Sub: {http.request.header.Remote-Sub}
+                        EOF 200
+                      }
+                    ''
+                  else
+                    ''
+                      respond "hello, caddy!"
+                    '';
+              };
               # https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/caddy/
-              "vorbflix.home.vorburger.ch".extraConfig = ''
-                reverse_proxy :8096
-              '';
+              "vorbflix.home.vorburger.ch" = {
+                useACMEHost = domain;
+                extraConfig = ''
+                  reverse_proxy :8096
+                '';
+              };
               # https://seerr.dev
-              "seerr.home.vorburger.ch".extraConfig = ''
-                reverse_proxy :5055
-              '';
+              "seerr.home.vorburger.ch" = {
+                useACMEHost = domain;
+                extraConfig = ''
+                  reverse_proxy :5055
+                '';
+              };
             }
             (lib.mkIf config.services.enola.enable {
               # Enola2 UI & API (https://vaish.home.vorburger.ch)
-              "vaish.home.vorburger.ch".extraConfig =
-                if config.services.tinyauth-extra.enable then
-                  ''
-                    @api_key {
-                      path /v1/*
-                      header X-API-Key *
-                    }
-                    handle @api_key {
-                      route {
-                        import strip_remote_headers
+              "vaish.home.vorburger.ch" = {
+                useACMEHost = domain;
+                extraConfig =
+                  if config.services.tinyauth-extra.enable then
+                    ''
+                      @api_key {
+                        path /v1/*
+                        header X-API-Key *
+                      }
+                      handle @api_key {
+                        route {
+                          import strip_remote_headers
+                          reverse_proxy 127.0.0.1:${toString config.services.enola.port} {
+                            header_up X-Origin-Secret {$ORIGIN_SECRET}
+                          }
+                        }
+                      }
+                      handle {
+                        route {
+                          import sso_auth
+                          handle {
+                            @enola_backend path /v1/* /widget/* /ws
+                            handle @enola_backend {
+                              reverse_proxy 127.0.0.1:${toString config.services.enola.port} {
+                                header_up X-Origin-Secret {$ORIGIN_SECRET}
+                                header_up -Remote-Groups
+                              }
+                            }
+                            handle {
+                              root * ${config.services.enola.uiDir}
+                              try_files {path} /index.html
+                              file_server
+                            }
+                          }
+                        }
+                      }
+                    ''
+                  else
+                    ''
+                      @enola_backend path /v1/* /widget/* /ws
+                      handle @enola_backend {
                         reverse_proxy 127.0.0.1:${toString config.services.enola.port} {
                           header_up X-Origin-Secret {$ORIGIN_SECRET}
                         }
                       }
-                    }
-                    handle {
-                      route {
-                        import sso_auth
-                        handle {
-                          @enola_backend path /v1/* /widget/* /ws
-                          handle @enola_backend {
-                            reverse_proxy 127.0.0.1:${toString config.services.enola.port} {
-                              header_up X-Origin-Secret {$ORIGIN_SECRET}
-                              header_up -Remote-Groups
-                            }
-                          }
-                          handle {
-                            root * ${config.services.enola.uiDir}
-                            try_files {path} /index.html
-                            file_server
-                          }
-                        }
+                      handle {
+                        root * ${config.services.enola.uiDir}
+                        try_files {path} /index.html
+                        file_server
                       }
-                    }
-                  ''
-                else
-                  ''
-                    @enola_backend path /v1/* /widget/* /ws
-                    handle @enola_backend {
-                      reverse_proxy 127.0.0.1:${toString config.services.enola.port} {
-                        header_up X-Origin-Secret {$ORIGIN_SECRET}
-                      }
-                    }
-                    handle {
-                      root * ${config.services.enola.uiDir}
-                      try_files {path} /index.html
-                      file_server
-                    }
-                  '';
+                    '';
+              };
             })
             (lib.mkIf config.services.pocket-id-extra.enable {
-              "id.home.vorburger.ch".extraConfig = ''
-                reverse_proxy ${config.services.pocket-id-extra.host}:${toString config.services.pocket-id-extra.port}
-              '';
+              "id.home.vorburger.ch" = {
+                useACMEHost = domain;
+                extraConfig = ''
+                  reverse_proxy ${config.services.pocket-id-extra.host}:${toString config.services.pocket-id-extra.port}
+                '';
+              };
             })
             (lib.mkIf config.services.tinyauth-extra.enable {
-              "auth.home.vorburger.ch".extraConfig = ''
-                reverse_proxy ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port}
-              '';
+              "auth.home.vorburger.ch" = {
+                useACMEHost = domain;
+                extraConfig = ''
+                  reverse_proxy ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port}
+                '';
+              };
             })
             (lib.mkIf config.services.monitoring.enable {
-              ${config.services.monitoring.hostName}.extraConfig =
-                if config.services.tinyauth-extra.enable then
-                  ''
-                    route {
-                      import sso_auth
+              ${config.services.monitoring.hostName} = {
+                useACMEHost = domain;
+                extraConfig =
+                  if config.services.tinyauth-extra.enable then
+                    ''
+                      route {
+                        import sso_auth
+                        reverse_proxy 127.0.0.1:${toString config.services.monitoring.grafanaPort}
+                      }
+                    ''
+                  else
+                    ''
                       reverse_proxy 127.0.0.1:${toString config.services.monitoring.grafanaPort}
-                    }
-                  ''
-                else
-                  ''
-                    reverse_proxy 127.0.0.1:${toString config.services.monitoring.grafanaPort}
-                  '';
+                    '';
+              };
             })
             (lib.mkIf config.services.ntfy.enable {
-              ${config.services.ntfy.hostName}.extraConfig = ''
-                reverse_proxy 127.0.0.1:${toString config.services.ntfy.port}
-              '';
+              ${config.services.ntfy.hostName} = {
+                useACMEHost = domain;
+                extraConfig = ''
+                  reverse_proxy 127.0.0.1:${toString config.services.ntfy.port}
+                '';
+              };
             })
           ];
           # Auth: Passkey SSO via Pocket ID (id.home.vorburger.ch) + Tinyauth (auth.home.vorburger.ch) + (sso_auth);
@@ -173,26 +222,16 @@ lib.recursiveUpdate secret {
           # TODO http://home.vorburger.ch/ should show ^^^ it
           # TODO http://titan.home.vorburger.ch/ should show ^^^ it
 
-          # TLS DNS challenge for Caddy's magic ACME (Let's Encrypt) certificates
-          package = pkgs.caddy.withPlugins {
-            plugins = [ "github.com/caddy-dns/googleclouddns@v1.1.0" ];
-            hash = "sha256-V95zdh5QKeyQrTuYhOB+oP1Qk3/wYLsFq25Nrzz2Feo=";
-          };
+          # TLS certificates are managed by NixOS security.acme (lego gcloud DNS-01)
+          # using a wildcard cert for ${domain} and *.${domain}; keep HTTP->HTTPS redirects active.
           globalConfig = ''
-            acme_dns googleclouddns {
-              gcp_project "dns-vorburger"
-            }
+            auto_https disable_certs
           '';
         };
 
         systemd.services.caddy = {
           restartTriggers = lib.mkIf config.services.enola.enable [
             ../../secrets/encrypted/enola-origin-secret.age
-          ];
-          serviceConfig.Environment = [
-            "GCP_PROJECT=dns-vorburger"
-            "GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/caddy-gcp-sa"
-            "GCP_APPLICATION_CREDENTIALS=/run/secrets/caddy-gcp-sa"
           ];
         };
       };

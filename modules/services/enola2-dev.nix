@@ -1,5 +1,6 @@
 let
   inherit (import ../../lib/mk-service.nix) mkService;
+  inherit (import ../../lib/network.nix) domain;
 in
 {
   flake.nixosModules.enola2-dev = mkService {
@@ -58,16 +59,31 @@ in
         ];
 
         services.caddy.virtualHosts = {
-          ${cfg.hostName}.extraConfig =
-            if cfg.requireAuth then
-              ''
-                route {
-                  import strip_remote_headers
-                  forward_auth ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port} {
-                    uri /api/auth/caddy
-                    header_up -Authorization
-                    copy_headers Remote-User Remote-Name Remote-Email Remote-Sub
+          ${cfg.hostName} = {
+            useACMEHost = domain;
+            extraConfig =
+              if cfg.requireAuth then
+                ''
+                  route {
+                    import strip_remote_headers
+                    forward_auth ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port} {
+                      uri /api/auth/caddy
+                      header_up -Authorization
+                      copy_headers Remote-User Remote-Name Remote-Email Remote-Sub
+                    }
+                    @enola_backend path /v1/* /widget/* /ws
+                    handle @enola_backend {
+                      reverse_proxy 127.0.0.1:${toString cfg.apiPort}
+                    }
+                    handle {
+                      reverse_proxy 127.0.0.1:${toString cfg.uiPort} {
+                        header_up X-Demo-Site-Origin https://${cfg.demoHostName}
+                      }
+                    }
                   }
+                ''
+              else
+                ''
                   @enola_backend path /v1/* /widget/* /ws
                   handle @enola_backend {
                     reverse_proxy 127.0.0.1:${toString cfg.apiPort}
@@ -77,31 +93,38 @@ in
                       header_up X-Demo-Site-Origin https://${cfg.demoHostName}
                     }
                   }
-                }
-              ''
-            else
-              ''
-                @enola_backend path /v1/* /widget/* /ws
-                handle @enola_backend {
-                  reverse_proxy 127.0.0.1:${toString cfg.apiPort}
-                }
-                handle {
-                  reverse_proxy 127.0.0.1:${toString cfg.uiPort} {
-                    header_up X-Demo-Site-Origin https://${cfg.demoHostName}
-                  }
-                }
-              '';
+                '';
+          };
 
-          ${cfg.demoHostName}.extraConfig =
-            if cfg.requireAuth then
-              ''
-                route {
-                  import strip_remote_headers
-                  forward_auth ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port} {
-                    uri /api/auth/caddy
-                    header_up -Authorization
-                    copy_headers Remote-User Remote-Name Remote-Email Remote-Sub
+          ${cfg.demoHostName} = {
+            useACMEHost = domain;
+            extraConfig =
+              if cfg.requireAuth then
+                ''
+                  route {
+                    import strip_remote_headers
+                    forward_auth ${config.services.tinyauth-extra.address}:${toString config.services.tinyauth-extra.port} {
+                      uri /api/auth/caddy
+                      header_up -Authorization
+                      copy_headers Remote-User Remote-Name Remote-Email Remote-Sub
+                    }
+                    @enola_backend path /v1/* /widget/* /ws
+                    handle @enola_backend {
+                      reverse_proxy 127.0.0.1:${toString cfg.apiPort}
+                    }
+                    @enola_ui path /widget.js /widget /demos/* /src/* /components/* /lib/* /@* /node_modules/* /assets/* /favicon* /images/*
+                    handle @enola_ui {
+                      reverse_proxy 127.0.0.1:${toString cfg.uiPort}
+                    }
+                    handle {
+                      reverse_proxy 127.0.0.1:${toString cfg.demoPort} {
+                        header_up X-UI-Origin https://${cfg.hostName}
+                      }
+                    }
                   }
+                ''
+              else
+                ''
                   @enola_backend path /v1/* /widget/* /ws
                   handle @enola_backend {
                     reverse_proxy 127.0.0.1:${toString cfg.apiPort}
@@ -115,24 +138,8 @@ in
                       header_up X-UI-Origin https://${cfg.hostName}
                     }
                   }
-                }
-              ''
-            else
-              ''
-                @enola_backend path /v1/* /widget/* /ws
-                handle @enola_backend {
-                  reverse_proxy 127.0.0.1:${toString cfg.apiPort}
-                }
-                @enola_ui path /widget.js /widget /demos/* /src/* /components/* /lib/* /@* /node_modules/* /assets/* /favicon* /images/*
-                handle @enola_ui {
-                  reverse_proxy 127.0.0.1:${toString cfg.uiPort}
-                }
-                handle {
-                  reverse_proxy 127.0.0.1:${toString cfg.demoPort} {
-                    header_up X-UI-Origin https://${cfg.hostName}
-                  }
-                }
-              '';
+                '';
+          };
         };
       };
   };

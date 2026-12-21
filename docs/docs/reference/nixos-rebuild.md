@@ -100,7 +100,7 @@ This mismatch occurs when:
 
 **How to fix:**
 
-1. Locate where the fixed-output derivation is defined (e.g. `package = pkgs.caddy.withPlugins { ... hash = "..."; };` in `modules/services/caddy.nix`).
+1. Locate where the fixed-output derivation is defined (e.g. `fetchurl { hash = "..."; }` or `buildGoModule { vendorHash = "..."; }`).
 2. Update the `hash` (or `vendorHash`) attribute to the `got:` hash reported by Nix.
 3. Re-run `nix build` or `nh os switch` (or verify with `nix develop --command nix-fast-build --fail-fast --flake .#checks.x86_64-linux`).
 
