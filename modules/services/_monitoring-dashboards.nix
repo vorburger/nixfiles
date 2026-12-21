@@ -33,7 +33,8 @@ let
     };
   };
 
-  hostSel = ''instance=~"''${instance:regex}:.*"'';
+  # Backtick raw string literal so PromQL accepts Grafana `:regex` single-backslash escapes (e.g. `\.` in IPs).
+  hostSel = "instance=~`\${instance:regex}:.*`";
 
   dashboardLinks = [
     {

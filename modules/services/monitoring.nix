@@ -817,6 +817,54 @@ in
                 ];
               }
             );
+            validateDashboardPromql = pkgs.writeText "validate-dashboard-promql.py" ''
+              import json
+              import pathlib
+              import sys
+
+              dash_dir = pathlib.Path(sys.argv[1])
+              out_path = pathlib.Path(sys.argv[2])
+              substitutions = [
+                  ("ipv4", r"10\.25\.75\.2"),
+                  ("ipv6", r"\[fd25:75::2\]"),
+              ]
+
+              groups = []
+              total_rules = 0
+              for path in sorted(dash_dir.glob("*.json")):
+                  uid = path.stem
+                  data = json.loads(path.read_text(encoding="utf-8"))
+                  exprs = []
+                  for panel in data.get("dashboard", {}).get("panels", []):
+                      for target in panel.get("targets") or []:
+                          expr = target.get("expr")
+                          if expr:
+                              exprs.append(expr)
+                  for variant, escaped_host in substitutions:
+                      rules = []
+                      for idx, expr in enumerate(exprs):
+                          rendered = (
+                              expr.replace("''${instance:regex}", escaped_host)
+                              .replace("$__rate_interval", "1m")
+                              .replace("$__interval", "1m")
+                              .replace("$__range_s", "21600")
+                              .replace("$__range", "6h")
+                          )
+                          rules.append({
+                              "record": f"dashboard_check:{uid}:{variant}:{idx}",
+                              "expr": rendered,
+                          })
+                      if rules:
+                          groups.append({"name": f"{uid}_{variant}", "rules": rules})
+                          total_rules += len(rules)
+
+              if total_rules == 0:
+                  print("No dashboard PromQL expressions extracted for promtool validation", file=sys.stderr)
+                  sys.exit(1)
+
+              out_path.write_text(json.dumps({"groups": groups}, indent=2), encoding="utf-8")
+              print(f"Prepared {total_rules} dashboard PromQL expressions for promtool validation")
+            '';
             legacyProv = pkgs.runCommand "grafana-legacy-provisioning" { } ''
               mkdir -p $out/{alerting,dashboards,datasources,plugins}
               ln -s ${legacyDatasourceYaml} $out/datasources/datasource.yaml
@@ -827,6 +875,8 @@ in
               nativeBuildInputs = [
                 pkgs.curl
                 pkgs.jq
+                pkgs.prometheus.cli
+                pkgs.python3
               ];
             }
             ''
@@ -957,6 +1007,8 @@ in
                     exit 1
                   fi
 
+                  rm -rf "$work_dir/dashboards"
+                  mkdir -p "$work_dir/dashboards"
                   for uid in home alerts systemd processes hardware zfs wireguard cve prometheus; do
                     if ! echo "$dash_json" | jq -e --arg uid "$uid" 'any(.[]; .uid == $uid)' >/dev/null; then
                       echo "Missing expected dashboard UID: $uid" >&2
@@ -980,7 +1032,11 @@ in
                       echo "$cur_json" >&2
                       exit 1
                     fi
+                    printf '%s' "$cur_json" > "$work_dir/dashboards/$uid.json"
                   done
+
+                  python3 ${validateDashboardPromql} "$work_dir/dashboards" "$work_dir/dashboard-promql-rules.json"
+                  promtool check rules "$work_dir/dashboard-promql-rules.json"
 
                   local home_json
                   home_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/home")"
@@ -1050,7 +1106,7 @@ in
                   if ! echo "$home_json" | jq -e '
                     (.dashboard.panels[] | select(.id == 23) | .type == "timeseries" and .fieldConfig.defaults.custom.spanNulls == false)
                     and (.dashboard.panels[] | select(.id == 24) | .type == "state-timeline" and .fieldConfig.defaults.custom.spanNulls == false)
-                    and ([.dashboard.panels[] | select(((.targets // []) | length > 0) and (.id as $id | [3, 6, 7] | index($id) == null)) | .targets[] | .expr] | all(contains("instance=~\"''${instance:regex}:.*\"")))
+                    and ([.dashboard.panels[] | select(((.targets // []) | length > 0) and (.id as $id | [3, 6, 7] | index($id) == null)) | .targets[] | .expr] | all(contains("instance=~`''${instance:regex}:.*`")))
                   ' >/dev/null; then
                     echo "Home uptime panels id=23/24 or multi-host instance filter check failed" >&2
                     echo "$home_json" >&2
@@ -1153,7 +1209,7 @@ in
                     and (.dashboard.panels[] | select(.id == 17) | .targets[0].expr | contains("container_pressure_io_waiting_seconds_total"))
                     and (.dashboard.panels[] | select(.id == 18) | .targets[0].expr | contains("systemd_service_restart_total"))
                     and (.dashboard.panels[] | select(.id == 19) | .type == "table")
-                    and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~\"''${instance:regex}:.*\"")))
+                    and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~`''${instance:regex}:.*`")))
                   ' >/dev/null; then
                     echo "Systemd dashboard failed checks for Failed Systemd Units, removed panel 8, Per-Service Resources panels 10-19, or multi-host instance filter" >&2
                     echo "$systemd_json" >&2
@@ -1177,7 +1233,7 @@ in
                       and all(.targets[]; .expr | contains("sum by (groupname)"))
                       and (.targets[] | select(.refId == "A") | .expr | contains("groupname!=\"systemd\""))
                       and (.targets[] | select(.refId == "B") | .expr | contains("groupname!=\"systemd\"")))
-                    and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~\"''${instance:regex}:.*\"")))
+                    and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~`''${instance:regex}:.*`")))
                   ' >/dev/null; then
                     echo "Processes dashboard failed checks for groupname!=\"systemd\" filter, panel descriptions, Open FDs timeseries panel 6, sum by (groupname) merge safety on panel 5, or multi-host instance filter" >&2
                     echo "$processes_json" >&2
@@ -1190,7 +1246,7 @@ in
                     (.dashboard.panels[] | select(.id == 2) | (.targets | length == 2
                       and (.[0].legendFormat == "Package")
                       and (.[1].legendFormat == "Core Avg")))
-                    and (.dashboard.panels[] | select(.id == 4) | .targets[] | select(.refId == "B") | .expr | contains("instance=~\"''${instance:regex}:.*\""))
+                    and (.dashboard.panels[] | select(.id == 4) | .targets[] | select(.refId == "B") | .expr | contains("instance=~`''${instance:regex}:.*`"))
                     and (.dashboard.panels[] | select(.id == 7) | .fieldConfig.overrides |
                       any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
                         and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
@@ -1199,7 +1255,7 @@ in
                     and (.dashboard.panels[] | select(.id == 9) | (.description // "") | length > 0)
                     and (.dashboard.panels[] | select(.id == 10) | .targets[0].expr |
                       (contains("node_hwmon_freq_freq_mhz") and (contains("node_hwmon_sensor_label") | not)))
-                    and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~\"''${instance:regex}:.*\"")))
+                    and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~`''${instance:regex}:.*`")))
                   ' >/dev/null; then
                     echo "Hardware dashboard failed checks for CPU Temps, VRAM capacity line, Fan description, GPU Clocks query, or multi-host instance filter" >&2
                     echo "$hardware_json" >&2
@@ -1221,7 +1277,7 @@ in
                       .type == "table" and (.targets | any(.[]; .expr | contains("zfs_vdev_errors"))))
                     and (.dashboard.panels[] | select(.id == 10) |
                       .type == "stat" and (.targets | any(.[]; .expr | contains("zfs_pool_scrub_end_timestamp_seconds"))))
-                    and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~\"''${instance:regex}:.*\"")))
+                    and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~`''${instance:regex}:.*`")))
                   ' >/dev/null; then
                     echo "ZFS dashboard failed checks for ARC capacityLineOverride, SMART panel 8 queries, Vdev Errors panel 9, Last Scrub Age panel 10, or multi-host instance filter" >&2
                     echo "$zfs_json" >&2
@@ -1231,7 +1287,7 @@ in
                   local wg_json
                   wg_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/wireguard")"
                   if ! echo "$wg_json" | jq -e '
-                    ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~\"''${instance:regex}:.*\"")))
+                    ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~`''${instance:regex}:.*`")))
                   ' >/dev/null; then
                     echo "WireGuard dashboard is missing multi-host instance filter" >&2
                     echo "$wg_json" >&2
