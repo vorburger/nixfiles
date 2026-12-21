@@ -373,21 +373,30 @@ in
       '';
       programs.fish.interactiveShellInit = ''
         set -gx GPG_TTY (tty)
-
-        # Force using only nano as editor, because e.g. VSC (code) may leak secrets to AI APIs.
-
-        function pass --description 'pass wrapper ensuring nano is always used as editor'
-            EDITOR=nano VISUAL=nano command pass $argv
-        end
-
-        function raged --description 'rage decryption helper passing default ~/.config/age/identities'
-            if test -f $HOME/.config/age/identities
-                command rage -d -i $HOME/.config/age/identities $argv
-            else
-                echo "raged: Error: identity file $HOME/.config/age/identities does not exist" >&2
-                return 1
-            end
-        end
       '';
+      # Force using only nano as editor, because e.g. VSC (code) may leak secrets to AI APIs.
+      programs.fish.shellFunctions = {
+        pass = {
+          modifiers = {
+            description = "pass wrapper ensuring nano is always used as editor";
+          };
+          body = ''
+            EDITOR=nano VISUAL=nano command pass $argv
+          '';
+        };
+        raged = {
+          modifiers = {
+            description = "rage decryption helper passing default ~/.config/age/identities";
+          };
+          body = ''
+            if test -f $HOME/.config/age/identities
+              command rage -d -i $HOME/.config/age/identities $argv
+            else
+              echo "raged: Error: identity file $HOME/.config/age/identities does not exist" >&2
+              return 1
+            end
+          '';
+        };
+      };
     };
 }

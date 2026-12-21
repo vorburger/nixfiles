@@ -34,7 +34,7 @@ in
       };
     };
     content =
-      { cfg, options, ... }:
+      { cfg, ... }:
       {
         virtualisation.podman = {
           enable = true;
@@ -48,15 +48,7 @@ in
           };
         };
 
-        virtualisation.containers.registries =
-          if options.virtualisation.containers.registries ? settings then
-            {
-              settings.unqualified-search-registries = cfg.searchRegistries;
-            }
-          else
-            {
-              search = cfg.searchRegistries;
-            };
+        virtualisation.containers.registries.settings.unqualified-search-registries = cfg.searchRegistries;
       };
   };
 }
