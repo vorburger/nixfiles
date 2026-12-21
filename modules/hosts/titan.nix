@@ -44,6 +44,9 @@ mkHost {
         services.monitoring = {
           enable = true;
           prometheusEnableAdminApi = true;
+          remoteHosts.ixo = {
+            ephemeral = true;
+          };
         };
         services.ntfy.enable = true;
         services.metrics-exporter.enableDrm = true;

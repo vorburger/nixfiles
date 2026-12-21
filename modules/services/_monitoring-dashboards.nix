@@ -16,18 +16,24 @@ let
     label = "Host";
     type = "query";
     datasource = ds;
-    definition = "query_result(max by (instance, nodename) (node_uname_info))";
+    definition = "query_result(max by (instance, nodename) (last_over_time(node_uname_info[30d])))";
     query = {
-      query = "query_result(max by (instance, nodename) (node_uname_info))";
+      query = "query_result(max by (instance, nodename) (last_over_time(node_uname_info[30d])))";
       refId = "StandardVariableQuery";
     };
-    regex = ''/instance="(?<value>[^"]+)",nodename="(?<text>[^"]+)"/'';
+    regex = ''/instance="(?<value>(?:\[[^\]]+\]|[^:"]+)):[0-9]+",nodename="(?<text>[^"]+)"/'';
     refresh = 1;
     includeAll = false;
     multi = false;
     sort = 1;
-    current = { };
+    current = {
+      selected = true;
+      text = "titan";
+      value = "127.0.0.1";
+    };
   };
+
+  hostSel = ''instance=~"''${instance:regex}:.*"'';
 
   dashboardLinks = [
     {
@@ -803,7 +809,7 @@ in
       (mkStat {
         id = 4;
         title = "ZFS Pool Health";
-        expr = "max(zfs_pool_health)";
+        expr = "max(zfs_pool_health{${hostSel}})";
         x = 4;
         y = 1;
         mappings = zfsHealthMappings;
@@ -831,7 +837,7 @@ in
       (mkStat {
         id = 2;
         title = "Max Disk Used";
-        expr = ''max(((1 - (node_filesystem_avail_bytes{instance=~"$instance",mountpoint=~"/|/boot"} / node_filesystem_size_bytes{instance=~"$instance",mountpoint=~"/|/boot"})) * 100) or ((zfs_pool_allocated_bytes / zfs_pool_size_bytes) * 100))'';
+        expr = ''max(((1 - (node_filesystem_avail_bytes{${hostSel},mountpoint=~"/|/boot"} / node_filesystem_size_bytes{${hostSel},mountpoint=~"/|/boot"})) * 100) or ((zfs_pool_allocated_bytes{${hostSel}} / zfs_pool_size_bytes{${hostSel}}) * 100))'';
         x = 8;
         y = 1;
         unit = "percent";
@@ -859,7 +865,7 @@ in
       (mkStat {
         id = 5;
         title = "Max Temp";
-        expr = ''max(max(node_hwmon_temp_celsius{instance=~"$instance"}) or vector(0)) > max(smartctl_device_temperature{temperature_type="current"}) or max(smartctl_device_temperature{temperature_type="current"})'';
+        expr = ''(max(node_hwmon_temp_celsius{${hostSel}}) > max(smartctl_device_temperature{${hostSel},temperature_type="current"})) or max(smartctl_device_temperature{${hostSel},temperature_type="current"}) or max(node_hwmon_temp_celsius{${hostSel}})'';
         x = 12;
         y = 1;
         unit = "celsius";
@@ -954,22 +960,22 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''avg(rate(node_cpu_seconds_total{instance=~"$instance",mode="user"}[$__rate_interval])) * 100'';
+            expr = ''avg(rate(node_cpu_seconds_total{${hostSel},mode="user"}[$__rate_interval])) * 100'';
             legendFormat = "User";
           })
           (mkTarget {
             refId = "B";
-            expr = ''avg(rate(node_cpu_seconds_total{instance=~"$instance",mode="system"}[$__rate_interval])) * 100'';
+            expr = ''avg(rate(node_cpu_seconds_total{${hostSel},mode="system"}[$__rate_interval])) * 100'';
             legendFormat = "System";
           })
           (mkTarget {
             refId = "C";
-            expr = ''avg(rate(node_cpu_seconds_total{instance=~"$instance",mode="iowait"}[$__rate_interval])) * 100'';
+            expr = ''avg(rate(node_cpu_seconds_total{${hostSel},mode="iowait"}[$__rate_interval])) * 100'';
             legendFormat = "IOWait";
           })
           (mkTarget {
             refId = "D";
-            expr = ''avg(sum without(mode) (rate(node_cpu_seconds_total{instance=~"$instance",mode=~".*irq"}[$__rate_interval]))) * 100'';
+            expr = ''avg(sum without(mode) (rate(node_cpu_seconds_total{${hostSel},mode=~".*irq"}[$__rate_interval]))) * 100'';
             legendFormat = "IRQ";
           })
         ];
@@ -988,27 +994,27 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''node_memory_MemTotal_bytes{instance=~"$instance"}'';
+            expr = "node_memory_MemTotal_bytes{${hostSel}}";
             legendFormat = "Total";
           })
           (mkTarget {
             refId = "B";
-            expr = ''node_memory_MemTotal_bytes{instance=~"$instance"} - node_memory_MemFree_bytes{instance=~"$instance"} - node_memory_Cached_bytes{instance=~"$instance"} - node_memory_Buffers_bytes{instance=~"$instance"} - node_memory_SReclaimable_bytes{instance=~"$instance"}'';
+            expr = "node_memory_MemTotal_bytes{${hostSel}} - node_memory_MemFree_bytes{${hostSel}} - node_memory_Cached_bytes{${hostSel}} - node_memory_Buffers_bytes{${hostSel}} - node_memory_SReclaimable_bytes{${hostSel}}";
             legendFormat = "Used";
           })
           (mkTarget {
             refId = "C";
-            expr = ''node_memory_Cached_bytes{instance=~"$instance"} + node_memory_Buffers_bytes{instance=~"$instance"} + node_memory_SReclaimable_bytes{instance=~"$instance"}'';
+            expr = "node_memory_Cached_bytes{${hostSel}} + node_memory_Buffers_bytes{${hostSel}} + node_memory_SReclaimable_bytes{${hostSel}}";
             legendFormat = "Cache & Buffers";
           })
           (mkTarget {
             refId = "D";
-            expr = ''node_memory_MemFree_bytes{instance=~"$instance"}'';
+            expr = "node_memory_MemFree_bytes{${hostSel}}";
             legendFormat = "Free";
           })
           (mkTarget {
             refId = "E";
-            expr = ''node_memory_SwapTotal_bytes{instance=~"$instance"} - node_memory_SwapFree_bytes{instance=~"$instance"}'';
+            expr = "node_memory_SwapTotal_bytes{${hostSel}} - node_memory_SwapFree_bytes{${hostSel}}";
             legendFormat = "Swap Used";
           })
         ];
@@ -1027,12 +1033,12 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''rate(node_network_receive_bytes_total{instance=~"$instance",device!="lo"}[$__rate_interval]) * 8'';
+            expr = ''rate(node_network_receive_bytes_total{${hostSel},device!="lo"}[$__rate_interval]) * 8'';
             legendFormat = "{{device}} RX";
           })
           (mkTarget {
             refId = "B";
-            expr = ''rate(node_network_transmit_bytes_total{instance=~"$instance",device!="lo"}[$__rate_interval]) * 8'';
+            expr = ''rate(node_network_transmit_bytes_total{${hostSel},device!="lo"}[$__rate_interval]) * 8'';
             legendFormat = "{{device}} TX";
           })
         ];
@@ -1055,12 +1061,12 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''rate(node_disk_read_bytes_total{instance=~"$instance",device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval]) * on(instance,device) group_left(model,rotational) node_disk_info{instance=~"$instance"}'';
+            expr = ''rate(node_disk_read_bytes_total{${hostSel},device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval]) * on(instance,device) group_left(model,rotational) node_disk_info{${hostSel}}'';
             legendFormat = "{{device}} ({{model}}) R";
           })
           (mkTarget {
             refId = "B";
-            expr = ''rate(node_disk_written_bytes_total{instance=~"$instance",device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval]) * on(instance,device) group_left(model,rotational) node_disk_info{instance=~"$instance"}'';
+            expr = ''rate(node_disk_written_bytes_total{${hostSel},device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval]) * on(instance,device) group_left(model,rotational) node_disk_info{${hostSel}}'';
             legendFormat = "{{device}} ({{model}}) W";
           })
         ];
@@ -1078,12 +1084,12 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''rate(node_disk_reads_completed_total{instance=~"$instance",device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval])'';
+            expr = ''rate(node_disk_reads_completed_total{${hostSel},device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval])'';
             legendFormat = "{{device}} R";
           })
           (mkTarget {
             refId = "B";
-            expr = ''rate(node_disk_writes_completed_total{instance=~"$instance",device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval])'';
+            expr = ''rate(node_disk_writes_completed_total{${hostSel},device=~"sd[a-z]+|nvme[0-9]+n[0-9]+"}[$__rate_interval])'';
             legendFormat = "{{device}} W";
           })
         ];
@@ -1098,13 +1104,13 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''(1 - (node_filesystem_avail_bytes{instance=~"$instance",mountpoint=~"/|/boot"} / node_filesystem_size_bytes{instance=~"$instance",mountpoint=~"/|/boot"})) * 100'';
+            expr = ''(1 - (node_filesystem_avail_bytes{${hostSel},mountpoint=~"/|/boot"} / node_filesystem_size_bytes{${hostSel},mountpoint=~"/|/boot"})) * 100'';
             legendFormat = "{{mountpoint}}";
             instant = true;
           })
           (mkTarget {
             refId = "B";
-            expr = "(zfs_pool_allocated_bytes / zfs_pool_size_bytes) * 100";
+            expr = "(zfs_pool_allocated_bytes{${hostSel}} / zfs_pool_size_bytes{${hostSel}}) * 100";
             legendFormat = "zfs:{{pool}}";
             instant = true;
           })
@@ -1118,7 +1124,7 @@ in
       (mkStat {
         id = 19;
         title = "Current Uptime";
-        expr = ''time() - node_boot_time_seconds{instance=~"$instance"}'';
+        expr = "time() - node_boot_time_seconds{${hostSel}}";
         x = 0;
         y = 24;
         w = 6;
@@ -1138,7 +1144,7 @@ in
       (mkStat {
         id = 20;
         title = "Last Boot";
-        expr = ''node_boot_time_seconds{instance=~"$instance"} * 1000'';
+        expr = "node_boot_time_seconds{${hostSel}} * 1000";
         x = 6;
         y = 24;
         w = 6;
@@ -1148,7 +1154,7 @@ in
       (mkStat {
         id = 21;
         title = "Reboots (Range)";
-        expr = ''changes(node_boot_time_seconds{instance=~"$instance"}[$__range])'';
+        expr = "changes(node_boot_time_seconds{${hostSel}}[$__range])";
         x = 12;
         y = 24;
         w = 6;
@@ -1172,7 +1178,7 @@ in
       (mkStat {
         id = 22;
         title = "Powered On (Range)";
-        expr = ''clamp_max(sum_over_time(up{job="node",instance=~"$instance"}[$__range]) * 15 / $__range_s * 100, 100)'';
+        expr = ''clamp_max(sum_over_time(up{job="node",${hostSel}}[$__range]) * 15 / $__range_s * 100, 100)'';
         x = 18;
         y = 24;
         w = 6;
@@ -1205,7 +1211,7 @@ in
         spanNulls = false;
         targets = [
           (mkTarget {
-            expr = ''time() - node_boot_time_seconds{instance=~"$instance"}'';
+            expr = "time() - node_boot_time_seconds{${hostSel}}";
             legendFormat = "Uptime";
           })
         ];
@@ -1230,7 +1236,7 @@ in
         ];
         targets = [
           (mkTarget {
-            expr = ''up{job="node",instance=~"$instance"}'';
+            expr = ''up{job="node",${hostSel}}'';
             legendFormat = "Node";
           })
         ];
@@ -1655,7 +1661,7 @@ in
       (mkStat {
         id = 1;
         title = "System State";
-        expr = ''node_systemd_system_running{instance=~"$instance"}'';
+        expr = "node_systemd_system_running{${hostSel}}";
         x = 0;
         y = 0;
         w = 6;
@@ -1675,7 +1681,7 @@ in
       (mkStat {
         id = 2;
         title = "Failed Units";
-        expr = ''count(max by (instance, name) ((max_over_time(node_systemd_unit_state{instance=~"$instance",state="failed"}[2m]) == 1) or on(instance, name) (systemd_unit_failed{instance=~"$instance"} == 1))) or vector(0)'';
+        expr = ''count(max by (instance, name) ((max_over_time(node_systemd_unit_state{${hostSel},state="failed"}[2m]) == 1) or on(instance, name) (systemd_unit_failed{${hostSel}} == 1))) or vector(0)'';
         x = 6;
         y = 0;
         w = 6;
@@ -1694,7 +1700,7 @@ in
       (mkStat {
         id = 3;
         title = "Active Units";
-        expr = ''node_systemd_units{instance=~"$instance",state="active"}'';
+        expr = ''node_systemd_units{${hostSel},state="active"}'';
         x = 12;
         y = 0;
         w = 6;
@@ -1703,7 +1709,7 @@ in
       (mkStat {
         id = 4;
         title = "Activating / Deactivating";
-        expr = ''(node_systemd_units{instance=~"$instance",state="activating"} or vector(0)) + (node_systemd_units{instance=~"$instance",state="deactivating"} or vector(0))'';
+        expr = ''(node_systemd_units{${hostSel},state="activating"} or vector(0)) + (node_systemd_units{${hostSel},state="deactivating"} or vector(0))'';
         x = 18;
         y = 0;
         w = 6;
@@ -1729,7 +1735,7 @@ in
         noValue = "No failed systemd units";
         targets = [
           (mkTarget {
-            expr = ''max by (instance, name) ((max_over_time(node_systemd_unit_state{instance=~"$instance",state="failed"}[2m]) == 1) or on(instance, name) (systemd_unit_failed{instance=~"$instance"} == 1))'';
+            expr = ''max by (instance, name) ((max_over_time(node_systemd_unit_state{${hostSel},state="failed"}[2m]) == 1) or on(instance, name) (systemd_unit_failed{${hostSel}} == 1))'';
             instant = true;
             format = "table";
           })
@@ -1763,12 +1769,12 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''systemd_unit_failed_count{instance=~"$instance"}'';
+            expr = "systemd_unit_failed_count{${hostSel}}";
             legendFormat = "Failed (tracked)";
           })
           (mkTarget {
             refId = "B";
-            expr = ''node_systemd_units{instance=~"$instance",state="failed"}'';
+            expr = ''node_systemd_units{${hostSel},state="failed"}'';
             legendFormat = "Failed (systemd raw)";
           })
         ];
@@ -1784,7 +1790,7 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''node_systemd_units{instance=~"$instance"}'';
+            expr = "node_systemd_units{${hostSel}}";
             legendFormat = "{{state}}";
           })
         ];
@@ -1805,7 +1811,7 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''topk(12, sum by (unit) (rate(container_cpu_usage_seconds_total{unit!=""}[$__rate_interval])) * 100)'';
+            expr = ''topk(12, sum by (unit) (rate(container_cpu_usage_seconds_total{${hostSel},unit!=""}[$__rate_interval])) * 100)'';
             legendFormat = "{{unit}}";
           })
         ];
@@ -1822,7 +1828,7 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''topk(12, sum by (unit) (container_memory_working_set_bytes{unit!=""}))'';
+            expr = ''topk(12, sum by (unit) (container_memory_working_set_bytes{${hostSel},unit!=""}))'';
             legendFormat = "{{unit}}";
           })
         ];
@@ -1839,7 +1845,7 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''topk(12, sum by (unit) (rate(container_fs_writes_bytes_total{unit!=""}[$__rate_interval])))'';
+            expr = ''topk(12, sum by (unit) (rate(container_fs_writes_bytes_total{${hostSel},unit!=""}[$__rate_interval])))'';
             legendFormat = "{{unit}}";
           })
         ];
@@ -1856,7 +1862,7 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''topk(12, sum by (unit) (rate(container_fs_reads_bytes_total{unit!=""}[$__rate_interval])))'';
+            expr = ''topk(12, sum by (unit) (rate(container_fs_reads_bytes_total{${hostSel},unit!=""}[$__rate_interval])))'';
             legendFormat = "{{unit}}";
           })
         ];
@@ -1872,7 +1878,7 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''topk(12, rate(systemd_service_ip_ingress_bytes{name=~".+\\.service"}[$__rate_interval]))'';
+            expr = ''topk(12, rate(systemd_service_ip_ingress_bytes{${hostSel},name=~".+\\.service"}[$__rate_interval]))'';
             legendFormat = "{{name}}";
           })
         ];
@@ -1888,7 +1894,7 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''topk(12, rate(systemd_service_ip_egress_bytes{name=~".+\\.service"}[$__rate_interval]))'';
+            expr = ''topk(12, rate(systemd_service_ip_egress_bytes{${hostSel},name=~".+\\.service"}[$__rate_interval]))'';
             legendFormat = "{{name}}";
           })
         ];
@@ -1905,7 +1911,7 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''topk(12, sum by (unit) (rate(container_pressure_io_waiting_seconds_total{unit!=""}[$__rate_interval])) * 100)'';
+            expr = ''topk(12, sum by (unit) (rate(container_pressure_io_waiting_seconds_total{${hostSel},unit!=""}[$__rate_interval])) * 100)'';
             legendFormat = "{{unit}}";
           })
         ];
@@ -1924,7 +1930,7 @@ in
         fillOpacity = 70;
         targets = [
           (mkTarget {
-            expr = ''topk(12, increase(systemd_service_restart_total{name=~".+\\.service"}[24h]) > 0)'';
+            expr = ''topk(12, increase(systemd_service_restart_total{${hostSel},name=~".+\\.service"}[24h]) > 0)'';
             legendFormat = "{{name}}";
           })
         ];
@@ -1945,49 +1951,49 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''sum by (unit) (rate(container_cpu_usage_seconds_total{unit!=""}[1m])) * 100'';
+            expr = ''sum by (unit) (rate(container_cpu_usage_seconds_total{${hostSel},unit!=""}[1m])) * 100'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "B";
-            expr = ''sum by (unit) (container_memory_working_set_bytes{unit!=""})'';
+            expr = ''sum by (unit) (container_memory_working_set_bytes{${hostSel},unit!=""})'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "C";
-            expr = ''sum by (unit) (container_memory_swap{unit!=""})'';
+            expr = ''sum by (unit) (container_memory_swap{${hostSel},unit!=""})'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "D";
-            expr = ''sum by (unit) (rate(container_fs_writes_bytes_total{unit!=""}[1m]))'';
+            expr = ''sum by (unit) (rate(container_fs_writes_bytes_total{${hostSel},unit!=""}[1m]))'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "E";
-            expr = ''sum by (unit) (rate(container_fs_reads_bytes_total{unit!=""}[1m]))'';
+            expr = ''sum by (unit) (rate(container_fs_reads_bytes_total{${hostSel},unit!=""}[1m]))'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "F";
-            expr = ''sum by (unit) (label_replace(rate(systemd_service_ip_ingress_bytes{name=~".+\\.service"}[1m]), "unit", "$1", "name", "(.*)"))'';
+            expr = ''sum by (unit) (label_replace(rate(systemd_service_ip_ingress_bytes{${hostSel},name=~".+\\.service"}[1m]), "unit", "$1", "name", "(.*)"))'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "G";
-            expr = ''sum by (unit) (label_replace(rate(systemd_service_ip_egress_bytes{name=~".+\\.service"}[1m]), "unit", "$1", "name", "(.*)"))'';
+            expr = ''sum by (unit) (label_replace(rate(systemd_service_ip_egress_bytes{${hostSel},name=~".+\\.service"}[1m]), "unit", "$1", "name", "(.*)"))'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "H";
-            expr = ''sum by (unit) (label_replace(systemd_service_restart_total{name=~".+\\.service"}, "unit", "$1", "name", "(.*)"))'';
+            expr = ''sum by (unit) (label_replace(systemd_service_restart_total{${hostSel},name=~".+\\.service"}, "unit", "$1", "name", "(.*)"))'';
             instant = true;
             format = "table";
           })
@@ -2046,7 +2052,7 @@ in
         unit = "Bps";
         targets = [
           (mkTarget {
-            expr = ''topk(12, rate(namedprocess_namegroup_write_bytes_total{groupname!="systemd"}[$__rate_interval]))'';
+            expr = ''topk(12, rate(namedprocess_namegroup_write_bytes_total{${hostSel},groupname!="systemd"}[$__rate_interval]))'';
             legendFormat = "{{groupname}}";
           })
         ];
@@ -2062,7 +2068,7 @@ in
         unit = "Bps";
         targets = [
           (mkTarget {
-            expr = ''topk(12, rate(namedprocess_namegroup_read_bytes_total{groupname!="systemd"}[$__rate_interval]))'';
+            expr = ''topk(12, rate(namedprocess_namegroup_read_bytes_total{${hostSel},groupname!="systemd"}[$__rate_interval]))'';
             legendFormat = "{{groupname}}";
           })
         ];
@@ -2077,7 +2083,7 @@ in
         unit = "percent";
         targets = [
           (mkTarget {
-            expr = "topk(12, sum by (groupname) (rate(namedprocess_namegroup_cpu_seconds_total[$__rate_interval])) * 100)";
+            expr = "topk(12, sum by (groupname) (rate(namedprocess_namegroup_cpu_seconds_total{${hostSel}}[$__rate_interval])) * 100)";
             legendFormat = "{{groupname}}";
           })
         ];
@@ -2092,7 +2098,7 @@ in
         unit = "bytes";
         targets = [
           (mkTarget {
-            expr = ''topk(12, namedprocess_namegroup_memory_bytes{memtype="resident"})'';
+            expr = ''topk(12, namedprocess_namegroup_memory_bytes{${hostSel},memtype="resident"})'';
             legendFormat = "{{groupname}}";
           })
         ];
@@ -2109,7 +2115,7 @@ in
         decimals = 0;
         targets = [
           (mkTarget {
-            expr = "topk(12, namedprocess_namegroup_open_filedesc)";
+            expr = "topk(12, namedprocess_namegroup_open_filedesc{${hostSel}})";
             legendFormat = "{{groupname}}";
           })
         ];
@@ -2130,37 +2136,37 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''sum by (groupname) (rate(namedprocess_namegroup_write_bytes_total{groupname!="systemd"}[1m]))'';
+            expr = ''sum by (groupname) (rate(namedprocess_namegroup_write_bytes_total{${hostSel},groupname!="systemd"}[1m]))'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "B";
-            expr = ''sum by (groupname) (rate(namedprocess_namegroup_read_bytes_total{groupname!="systemd"}[1m]))'';
+            expr = ''sum by (groupname) (rate(namedprocess_namegroup_read_bytes_total{${hostSel},groupname!="systemd"}[1m]))'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "C";
-            expr = "sum by (groupname) (rate(namedprocess_namegroup_cpu_seconds_total[1m])) * 100";
+            expr = "sum by (groupname) (rate(namedprocess_namegroup_cpu_seconds_total{${hostSel}}[1m])) * 100";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "D";
-            expr = ''sum by (groupname) (namedprocess_namegroup_memory_bytes{memtype="resident"})'';
+            expr = ''sum by (groupname) (namedprocess_namegroup_memory_bytes{${hostSel},memtype="resident"})'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "E";
-            expr = "sum by (groupname) (namedprocess_namegroup_num_procs)";
+            expr = "sum by (groupname) (namedprocess_namegroup_num_procs{${hostSel}})";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "F";
-            expr = "sum by (groupname) (namedprocess_namegroup_open_filedesc)";
+            expr = "sum by (groupname) (namedprocess_namegroup_open_filedesc{${hostSel}})";
             instant = true;
             format = "table";
           })
@@ -2220,12 +2226,12 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''node_hwmon_temp_celsius{instance=~"$instance",chip=~".*coretemp.*"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance",label=~"Package.*"}'';
+            expr = ''node_hwmon_temp_celsius{${hostSel},chip=~".*coretemp.*"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{${hostSel},label=~"Package.*"}'';
             legendFormat = "Package";
           })
           (mkTarget {
             refId = "B";
-            expr = ''avg(node_hwmon_temp_celsius{instance=~"$instance",chip=~".*coretemp.*"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance",label=~"Core.*"})'';
+            expr = ''avg(node_hwmon_temp_celsius{${hostSel},chip=~".*coretemp.*"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{${hostSel},label=~"Core.*"})'';
             legendFormat = "Core Avg";
           })
         ];
@@ -2240,7 +2246,7 @@ in
         unit = "celsius";
         targets = [
           (mkTarget {
-            expr = ''node_hwmon_temp_celsius{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance",chip_name="amdgpu"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance"}'';
+            expr = ''node_hwmon_temp_celsius{${hostSel}} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{${hostSel},chip_name="amdgpu"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{${hostSel}}'';
             legendFormat = "GPU {{label}}";
           })
         ];
@@ -2256,12 +2262,12 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''node_hwmon_temp_celsius{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance",chip_name="nvme"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance"}'';
+            expr = ''node_hwmon_temp_celsius{${hostSel}} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{${hostSel},chip_name="nvme"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{${hostSel}}'';
             legendFormat = "{{chip}} {{label}}";
           })
           (mkTarget {
             refId = "B";
-            expr = ''smartctl_device_temperature{temperature_type="current"}'';
+            expr = ''smartctl_device_temperature{${hostSel},temperature_type="current"}'';
             legendFormat = "smart:{{device}}";
           })
         ];
@@ -2284,7 +2290,7 @@ in
         fillOpacity = 25;
         targets = [
           (mkTarget {
-            expr = ''node_drm_gpu_busy_percent{instance=~"$instance"}'';
+            expr = "node_drm_gpu_busy_percent{${hostSel}}";
             legendFormat = "{{card}}";
           })
         ];
@@ -2303,12 +2309,12 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''node_drm_memory_vram_used_bytes{instance=~"$instance"}'';
+            expr = "node_drm_memory_vram_used_bytes{${hostSel}}";
             legendFormat = "{{card}} Used";
           })
           (mkTarget {
             refId = "B";
-            expr = ''node_drm_memory_vram_size_bytes{instance=~"$instance"}'';
+            expr = "node_drm_memory_vram_size_bytes{${hostSel}}";
             legendFormat = "{{card}} Total";
           })
         ];
@@ -2324,7 +2330,7 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''node_hwmon_power_average_watt{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance",chip_name="amdgpu"}'';
+            expr = ''node_hwmon_power_average_watt{${hostSel}} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{${hostSel},chip_name="amdgpu"}'';
             legendFormat = "PPT";
           })
         ];
@@ -2341,7 +2347,7 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''node_hwmon_fan_rpm{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance"}'';
+            expr = "node_hwmon_fan_rpm{${hostSel}} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{${hostSel}}";
             legendFormat = "{{chip_name}} {{sensor}}";
           })
         ];
@@ -2357,7 +2363,7 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''node_hwmon_freq_freq_mhz{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance",chip_name="amdgpu"}'';
+            expr = ''node_hwmon_freq_freq_mhz{${hostSel}} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{${hostSel},chip_name="amdgpu"}'';
             legendFormat = "{{sensor}}";
           })
         ];
@@ -2373,7 +2379,7 @@ in
         min = 0;
         targets = [
           (mkTarget {
-            expr = ''node_hwmon_in_volts{instance=~"$instance"} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{instance=~"$instance",chip_name="amdgpu"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{instance=~"$instance"}'';
+            expr = ''node_hwmon_in_volts{${hostSel}} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{${hostSel},chip_name="amdgpu"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{${hostSel}}'';
             legendFormat = "{{label}}";
           })
         ];
@@ -2388,7 +2394,7 @@ in
       (mkStat {
         id = 1;
         title = "Pool Health";
-        expr = "max(zfs_pool_health)";
+        expr = "max(zfs_pool_health{${hostSel}})";
         x = 0;
         y = 0;
         w = 6;
@@ -2411,7 +2417,7 @@ in
       (mkStat {
         id = 2;
         title = "Pool Size";
-        expr = "sum(zfs_pool_size_bytes)";
+        expr = "sum(zfs_pool_size_bytes{${hostSel}})";
         x = 6;
         y = 0;
         w = 6;
@@ -2420,7 +2426,7 @@ in
       (mkStat {
         id = 3;
         title = "Pool Free";
-        expr = "sum(zfs_pool_free_bytes)";
+        expr = "sum(zfs_pool_free_bytes{${hostSel}})";
         x = 12;
         y = 0;
         w = 6;
@@ -2429,7 +2435,7 @@ in
       (mkStat {
         id = 4;
         title = "Pool Used %";
-        expr = "max((zfs_pool_allocated_bytes / zfs_pool_size_bytes) * 100)";
+        expr = "max((zfs_pool_allocated_bytes{${hostSel}} / zfs_pool_size_bytes{${hostSel}}) * 100)";
         x = 18;
         y = 0;
         w = 6;
@@ -2462,12 +2468,12 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = "zfs_pool_allocated_bytes";
+            expr = "zfs_pool_allocated_bytes{${hostSel}}";
             legendFormat = "{{pool}} Allocated";
           })
           (mkTarget {
             refId = "B";
-            expr = "zfs_pool_free_bytes";
+            expr = "zfs_pool_free_bytes{${hostSel}}";
             legendFormat = "{{pool}} Free";
           })
         ];
@@ -2485,12 +2491,12 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = "node_zfs_arc_size";
+            expr = "node_zfs_arc_size{${hostSel}}";
             legendFormat = "ARC Size";
           })
           (mkTarget {
             refId = "B";
-            expr = "node_zfs_arc_c_max";
+            expr = "node_zfs_arc_c_max{${hostSel}}";
             legendFormat = "ARC Max";
           })
         ];
@@ -2507,7 +2513,7 @@ in
         max = 100;
         targets = [
           (mkTarget {
-            expr = "rate(node_zfs_arc_hits[$__rate_interval]) / (rate(node_zfs_arc_hits[$__rate_interval]) + rate(node_zfs_arc_misses[$__rate_interval])) * 100";
+            expr = "rate(node_zfs_arc_hits{${hostSel}}[$__rate_interval]) / (rate(node_zfs_arc_hits{${hostSel}}[$__rate_interval]) + rate(node_zfs_arc_misses{${hostSel}}[$__rate_interval])) * 100";
             legendFormat = "Hit Ratio";
           })
         ];
@@ -2522,67 +2528,67 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = "max by (device) (smartctl_device_smart_status)";
+            expr = "max by (device) (smartctl_device_smart_status{${hostSel}})";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "B";
-            expr = ''max by (device) (smartctl_device_temperature{temperature_type="current"})'';
+            expr = ''max by (device) (smartctl_device_temperature{${hostSel},temperature_type="current"})'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "C";
-            expr = "max by (device) (smartctl_device_power_on_seconds / 86400)";
+            expr = "max by (device) (smartctl_device_power_on_seconds{${hostSel}} / 86400)";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "D";
-            expr = "max by (device) (smartctl_device_percentage_used)";
+            expr = "max by (device) (smartctl_device_percentage_used{${hostSel}})";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "E";
-            expr = "max by (device) (smartctl_device_available_spare)";
+            expr = "max by (device) (smartctl_device_available_spare{${hostSel}})";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "F";
-            expr = "max by (device) (smartctl_device_critical_warning)";
+            expr = "max by (device) (smartctl_device_critical_warning{${hostSel}})";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "G";
-            expr = "max by (device) (smartctl_device_media_errors)";
+            expr = "max by (device) (smartctl_device_media_errors{${hostSel}})";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "H";
-            expr = ''max by (device) (smartctl_device_attribute{attribute_name="Reallocated_Sector_Ct",attribute_value_type="raw"})'';
+            expr = ''max by (device) (smartctl_device_attribute{${hostSel},attribute_name="Reallocated_Sector_Ct",attribute_value_type="raw"})'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "I";
-            expr = ''max by (device) (smartctl_device_attribute{attribute_name="Current_Pending_Sector",attribute_value_type="raw"})'';
+            expr = ''max by (device) (smartctl_device_attribute{${hostSel},attribute_name="Current_Pending_Sector",attribute_value_type="raw"})'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "J";
-            expr = ''max by (device) (smartctl_device_attribute{attribute_name="Offline_Uncorrectable",attribute_value_type="raw"})'';
+            expr = ''max by (device) (smartctl_device_attribute{${hostSel},attribute_name="Offline_Uncorrectable",attribute_value_type="raw"})'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "K";
-            expr = "max by (device) (smartctl_device_self_test_log_error_count)";
+            expr = "max by (device) (smartctl_device_self_test_log_error_count{${hostSel}})";
             instant = true;
             format = "table";
           })
@@ -2633,19 +2639,19 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = ''max by (pool, vdev) (zfs_vdev_errors{error_type="read"})'';
+            expr = ''max by (pool, vdev) (zfs_vdev_errors{${hostSel},error_type="read"})'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "B";
-            expr = ''max by (pool, vdev) (zfs_vdev_errors{error_type="write"})'';
+            expr = ''max by (pool, vdev) (zfs_vdev_errors{${hostSel},error_type="write"})'';
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "C";
-            expr = ''max by (pool, vdev) (zfs_vdev_errors{error_type="checksum"})'';
+            expr = ''max by (pool, vdev) (zfs_vdev_errors{${hostSel},error_type="checksum"})'';
             instant = true;
             format = "table";
           })
@@ -2675,7 +2681,7 @@ in
       (mkStat {
         id = 10;
         title = "Last Scrub Age";
-        expr = "time() - max(zfs_pool_scrub_end_timestamp_seconds)";
+        expr = "time() - max(zfs_pool_scrub_end_timestamp_seconds{${hostSel}})";
         x = 18;
         y = 20;
         w = 6;
@@ -2713,19 +2719,19 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = "wireguard_latest_handshake_delay_seconds";
+            expr = "wireguard_latest_handshake_delay_seconds{${hostSel}}";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "B";
-            expr = "wireguard_received_bytes_total";
+            expr = "wireguard_received_bytes_total{${hostSel}}";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "C";
-            expr = "wireguard_sent_bytes_total";
+            expr = "wireguard_sent_bytes_total{${hostSel}}";
             instant = true;
             format = "table";
           })
@@ -2771,7 +2777,7 @@ in
         unit = "bps";
         targets = [
           (mkTarget {
-            expr = "rate(wireguard_received_bytes_total[$__rate_interval]) * 8";
+            expr = "rate(wireguard_received_bytes_total{${hostSel}}[$__rate_interval]) * 8";
             legendFormat = "{{peer_name}}";
           })
         ];
@@ -2786,7 +2792,7 @@ in
         unit = "bps";
         targets = [
           (mkTarget {
-            expr = "rate(wireguard_sent_bytes_total[$__rate_interval]) * 8";
+            expr = "rate(wireguard_sent_bytes_total{${hostSel}}[$__rate_interval]) * 8";
             legendFormat = "{{peer_name}}";
           })
         ];

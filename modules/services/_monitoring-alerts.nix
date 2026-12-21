@@ -11,25 +11,25 @@ let
         rules = [
           {
             alert = "ScrapeTargetDown";
-            expr = "up == 0";
+            expr = ''up{ephemeral!="true"} == 0'';
             for = "5m";
             labels.severity = "warning";
             annotations = {
-              summary = "Scrape target {{ $labels.job }} is down on {{ $labels.instance }}";
-              description = "Prometheus has not been able to scrape {{ $labels.job }} ({{ $labels.instance }}) for more than 5 minutes.";
+              summary = "Scrape target {{ $labels.job }} is down on {{ or $labels.host $labels.instance }}";
+              description = "Prometheus has not been able to scrape {{ $labels.job }} ({{ or $labels.host $labels.instance }}) for more than 5 minutes.";
               __dashboardUid__ = "prometheus";
               __panelId__ = "24";
             };
           }
           {
             alert = "SystemdUnitFailed";
-            expr = ''max by (instance, job, name) ((node_systemd_unit_state{state="failed"} == 1) or on(instance, job, name) (systemd_unit_failed == 1)) == 1'';
+            expr = ''max by (instance, job, name, host) ((node_systemd_unit_state{state="failed"} == 1) or on(instance, job, name, host) (systemd_unit_failed == 1)) == 1'';
             for = "2m";
             keep_firing_for = "2m";
             labels.severity = "warning";
             annotations = {
               summary = "Systemd unit failed: {{ $labels.name }}";
-              description = "Systemd unit {{ $labels.name }} on {{ $labels.instance }} has been in failed state for more than 2 minutes. Inspect logs with: journalctl -u {{ $labels.name }} -n 50 --no-pager";
+              description = "Systemd unit {{ $labels.name }} on {{ or $labels.host $labels.instance }} has been in failed state for more than 2 minutes. Inspect logs with: journalctl -u {{ $labels.name }} -n 50 --no-pager";
               __dashboardUid__ = "systemd";
               __panelId__ = "5";
             };
@@ -41,7 +41,7 @@ let
             labels.severity = "critical";
             annotations = {
               summary = "ZFS pool {{ $labels.pool }} is unhealthy";
-              description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} reported health code {{ $value }} (0 = ONLINE).";
+              description = "ZFS pool {{ $labels.pool }} on {{ or $labels.host $labels.instance }} reported health code {{ $value }} (0 = ONLINE).";
               __dashboardUid__ = "zfs";
               __panelId__ = "1";
             };
@@ -52,8 +52,8 @@ let
             for = "1h";
             labels.severity = "warning";
             annotations = {
-              summary = "No ZFS pool imported on {{ $labels.instance }}";
-              description = "zfs_exporter is up on {{ $labels.instance }}, but no ZFS pools have been imported for over 1 hour. Check if encrypted pool bardioc needs unlocking/importing.";
+              summary = "No ZFS pool imported on {{ or $labels.host $labels.instance }}";
+              description = "zfs_exporter is up on {{ or $labels.host $labels.instance }}, but no ZFS pools have been imported for over 1 hour. Check if encrypted pool bardioc needs unlocking/importing.";
               __dashboardUid__ = "zfs";
               __panelId__ = "1";
             };
@@ -65,7 +65,7 @@ let
             labels.severity = "critical";
             annotations = {
               summary = "ZFS pool {{ $labels.pool }} is read-only";
-              description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} is mounted read-only.";
+              description = "ZFS pool {{ $labels.pool }} on {{ or $labels.host $labels.instance }} is mounted read-only.";
               __dashboardUid__ = "zfs";
               __panelId__ = "1";
             };
@@ -77,7 +77,7 @@ let
             labels.severity = "critical";
             annotations = {
               summary = "ZFS pool {{ $labels.pool }} has known data errors";
-              description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} reported {{ $value }} known data error(s). Inspect with: zpool status -v {{ $labels.pool }}";
+              description = "ZFS pool {{ $labels.pool }} on {{ or $labels.host $labels.instance }} reported {{ $value }} known data error(s). Inspect with: zpool status -v {{ $labels.pool }}";
               __dashboardUid__ = "zfs";
               __panelId__ = "9";
             };
@@ -89,7 +89,7 @@ let
             labels.severity = "warning";
             annotations = {
               summary = "ZFS {{ $labels.error_type }} errors on {{ $labels.pool }}/{{ $labels.vdev }}";
-              description = "Leaf vdev {{ $labels.vdev }} in pool {{ $labels.pool }} on {{ $labels.instance }} has {{ $value }} {{ $labels.error_type }} error(s). Inspect with: zpool status {{ $labels.pool }}";
+              description = "Leaf vdev {{ $labels.vdev }} in pool {{ $labels.pool }} on {{ or $labels.host $labels.instance }} has {{ $value }} {{ $labels.error_type }} error(s). Inspect with: zpool status {{ $labels.pool }}";
               __dashboardUid__ = "zfs";
               __panelId__ = "9";
             };
@@ -101,7 +101,7 @@ let
             labels.severity = "warning";
             annotations = {
               summary = "ZFS scrub errors on pool {{ $labels.pool }}";
-              description = "The most recent scrub on ZFS pool {{ $labels.pool }} ({{ $labels.instance }}) reported {{ $value }} error(s).";
+              description = "The most recent scrub on ZFS pool {{ $labels.pool }} ({{ or $labels.host $labels.instance }}) reported {{ $value }} error(s).";
               __dashboardUid__ = "zfs";
               __panelId__ = "9";
             };
@@ -113,7 +113,7 @@ let
             labels.severity = "warning";
             annotations = {
               summary = "ZFS scrub is stale on pool {{ $labels.pool }}";
-              description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} has not completed a scrub in more than 35 days.";
+              description = "ZFS pool {{ $labels.pool }} on {{ or $labels.host $labels.instance }} has not completed a scrub in more than 35 days.";
               __dashboardUid__ = "zfs";
               __panelId__ = "10";
             };
@@ -124,8 +124,8 @@ let
             for = "10m";
             labels.severity = "warning";
             annotations = {
-              summary = "Low disk space on {{ $labels.mountpoint }} ({{ $labels.instance }})";
-              description = "Mountpoint {{ $labels.mountpoint }} on {{ $labels.instance }} has less than 15% free space remaining ({{ $value | humanizePercentage }}).";
+              summary = "Low disk space on {{ $labels.mountpoint }} ({{ or $labels.host $labels.instance }})";
+              description = "Mountpoint {{ $labels.mountpoint }} on {{ or $labels.host $labels.instance }} has less than 15% free space remaining ({{ $value | humanizePercentage }}).";
               __dashboardUid__ = "home";
               __panelId__ = "17";
             };
@@ -136,8 +136,8 @@ let
             for = "5m";
             labels.severity = "critical";
             annotations = {
-              summary = "Critical disk space on {{ $labels.mountpoint }} ({{ $labels.instance }})";
-              description = "Mountpoint {{ $labels.mountpoint }} on {{ $labels.instance }} has less than 5% free space remaining ({{ $value | humanizePercentage }}).";
+              summary = "Critical disk space on {{ $labels.mountpoint }} ({{ or $labels.host $labels.instance }})";
+              description = "Mountpoint {{ $labels.mountpoint }} on {{ or $labels.host $labels.instance }} has less than 5% free space remaining ({{ $value | humanizePercentage }}).";
               __dashboardUid__ = "home";
               __panelId__ = "17";
             };
@@ -149,7 +149,7 @@ let
             labels.severity = "warning";
             annotations = {
               summary = "Low space on ZFS pool {{ $labels.pool }}";
-              description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} has less than 15% free space remaining ({{ $value | humanizePercentage }}).";
+              description = "ZFS pool {{ $labels.pool }} on {{ or $labels.host $labels.instance }} has less than 15% free space remaining ({{ $value | humanizePercentage }}).";
               __dashboardUid__ = "zfs";
               __panelId__ = "5";
             };
@@ -161,7 +161,7 @@ let
             labels.severity = "critical";
             annotations = {
               summary = "Critical space on ZFS pool {{ $labels.pool }}";
-              description = "ZFS pool {{ $labels.pool }} on {{ $labels.instance }} has less than 5% free space remaining ({{ $value | humanizePercentage }}).";
+              description = "ZFS pool {{ $labels.pool }} on {{ or $labels.host $labels.instance }} has less than 5% free space remaining ({{ $value | humanizePercentage }}).";
               __dashboardUid__ = "zfs";
               __panelId__ = "5";
             };
@@ -178,7 +178,7 @@ let
             labels.severity = "critical";
             annotations = {
               summary = "SMART failure on disk {{ $labels.device }}";
-              description = "Disk {{ $labels.device }} on {{ $labels.instance }} is reporting a failing SMART health status.";
+              description = "Disk {{ $labels.device }} on {{ or $labels.host $labels.instance }} is reporting a failing SMART health status.";
               __dashboardUid__ = "zfs";
               __panelId__ = "8";
             };
@@ -190,7 +190,7 @@ let
             labels.severity = "warning";
             annotations = {
               summary = "SMART reallocated sectors on {{ $labels.device }} ({{ $value }})";
-              description = "Disk {{ $labels.device }} on {{ $labels.instance }} reports {{ $value }} reallocated sector(s).";
+              description = "Disk {{ $labels.device }} on {{ or $labels.host $labels.instance }} reports {{ $value }} reallocated sector(s).";
               __dashboardUid__ = "zfs";
               __panelId__ = "8";
             };
@@ -202,7 +202,7 @@ let
             labels.severity = "critical";
             annotations = {
               summary = "SMART pending sectors on {{ $labels.device }} ({{ $value }})";
-              description = "Disk {{ $labels.device }} on {{ $labels.instance }} reports {{ $value }} current pending sector(s) awaiting remapping.";
+              description = "Disk {{ $labels.device }} on {{ or $labels.host $labels.instance }} reports {{ $value }} current pending sector(s) awaiting remapping.";
               __dashboardUid__ = "zfs";
               __panelId__ = "8";
             };
@@ -214,7 +214,7 @@ let
             labels.severity = "critical";
             annotations = {
               summary = "SMART offline uncorrectable sectors on {{ $labels.device }} ({{ $value }})";
-              description = "Disk {{ $labels.device }} on {{ $labels.instance }} reports {{ $value }} offline uncorrectable sector(s).";
+              description = "Disk {{ $labels.device }} on {{ or $labels.host $labels.instance }} reports {{ $value }} offline uncorrectable sector(s).";
               __dashboardUid__ = "zfs";
               __panelId__ = "8";
             };
@@ -226,7 +226,7 @@ let
             labels.severity = "critical";
             annotations = {
               summary = "NVMe critical warning on {{ $labels.device }} (mask {{ $value }})";
-              description = "NVMe device {{ $labels.device }} on {{ $labels.instance }} reported critical warning bitmask {{ $value }}.";
+              description = "NVMe device {{ $labels.device }} on {{ or $labels.host $labels.instance }} reported critical warning bitmask {{ $value }}.";
               __dashboardUid__ = "zfs";
               __panelId__ = "8";
             };
@@ -238,7 +238,7 @@ let
             labels.severity = "critical";
             annotations = {
               summary = "NVMe media errors on {{ $labels.device }} ({{ $value }})";
-              description = "NVMe device {{ $labels.device }} on {{ $labels.instance }} reported {{ $value }} media/data integrity error(s).";
+              description = "NVMe device {{ $labels.device }} on {{ or $labels.host $labels.instance }} reported {{ $value }} media/data integrity error(s).";
               __dashboardUid__ = "zfs";
               __panelId__ = "8";
             };
@@ -250,7 +250,7 @@ let
             labels.severity = "critical";
             annotations = {
               summary = "NVMe available spare low on {{ $labels.device }} ({{ $value }}%)";
-              description = "NVMe device {{ $labels.device }} on {{ $labels.instance }} available spare ({{ $value }}%) is at or below its threshold.";
+              description = "NVMe device {{ $labels.device }} on {{ or $labels.host $labels.instance }} available spare ({{ $value }}%) is at or below its threshold.";
               __dashboardUid__ = "zfs";
               __panelId__ = "8";
             };
@@ -262,7 +262,7 @@ let
             labels.severity = "warning";
             annotations = {
               summary = "NVMe wear high on {{ $labels.device }} ({{ $value }}%)";
-              description = "NVMe device {{ $labels.device }} on {{ $labels.instance }} has reached {{ $value }}% of its rated endurance.";
+              description = "NVMe device {{ $labels.device }} on {{ or $labels.host $labels.instance }} has reached {{ $value }}% of its rated endurance.";
               __dashboardUid__ = "zfs";
               __panelId__ = "8";
             };
@@ -274,7 +274,7 @@ let
             labels.severity = "warning";
             annotations = {
               summary = "SMART self-test errors on {{ $labels.device }} ({{ $value }})";
-              description = "Disk {{ $labels.device }} on {{ $labels.instance }} reports {{ $value }} error(s) in its SMART self-test log.";
+              description = "Disk {{ $labels.device }} on {{ or $labels.host $labels.instance }} reports {{ $value }} error(s) in its SMART self-test log.";
               __dashboardUid__ = "zfs";
               __panelId__ = "8";
             };
@@ -290,8 +290,8 @@ let
             for = "5m";
             labels.severity = "warning";
             annotations = {
-              summary = "High CPU temperature on {{ $labels.instance }} ({{ $value }}°C)";
-              description = "Sensor {{ $labels.chip }}/{{ $labels.sensor }} on {{ $labels.instance }} has been above 85°C for more than 5 minutes.";
+              summary = "High CPU temperature on {{ or $labels.host $labels.instance }} ({{ $value }}°C)";
+              description = "Sensor {{ $labels.chip }}/{{ $labels.sensor }} on {{ or $labels.host $labels.instance }} has been above 85°C for more than 5 minutes.";
               __dashboardUid__ = "hardware";
               __panelId__ = "2";
             };
@@ -302,8 +302,8 @@ let
             for = "5m";
             labels.severity = "warning";
             annotations = {
-              summary = "High GPU temperature on {{ $labels.instance }} ({{ $value }}°C)";
-              description = "AMD GPU sensor {{ $labels.sensor }} on {{ $labels.instance }} has been above 90°C for more than 5 minutes.";
+              summary = "High GPU temperature on {{ or $labels.host $labels.instance }} ({{ $value }}°C)";
+              description = "AMD GPU sensor {{ $labels.sensor }} on {{ or $labels.host $labels.instance }} has been above 90°C for more than 5 minutes.";
               __dashboardUid__ = "hardware";
               __panelId__ = "3";
             };
@@ -314,8 +314,8 @@ let
             for = "5m";
             labels.severity = "warning";
             annotations = {
-              summary = "High NVMe temperature on {{ $labels.instance }} ({{ $value }}°C)";
-              description = "NVMe sensor {{ $labels.chip }}/{{ $labels.sensor }} on {{ $labels.instance }} has been above 65°C for more than 5 minutes.";
+              summary = "High NVMe temperature on {{ or $labels.host $labels.instance }} ({{ $value }}°C)";
+              description = "NVMe sensor {{ $labels.chip }}/{{ $labels.sensor }} on {{ or $labels.host $labels.instance }} has been above 65°C for more than 5 minutes.";
               __dashboardUid__ = "hardware";
               __panelId__ = "4";
             };
@@ -327,7 +327,7 @@ let
             labels.severity = "warning";
             annotations = {
               summary = "High HDD temperature on {{ $labels.device }} ({{ $value }}°C)";
-              description = "Disk {{ $labels.device }} on {{ $labels.instance }} has been above 50°C for more than 5 minutes.";
+              description = "Disk {{ $labels.device }} on {{ or $labels.host $labels.instance }} has been above 50°C for more than 5 minutes.";
               __dashboardUid__ = "hardware";
               __panelId__ = "4";
             };
@@ -343,7 +343,7 @@ let
             for = "15m";
             labels.severity = "warning";
             annotations = {
-              summary = "CVE report scan is stale on {{ $labels.instance }}";
+              summary = "CVE report scan is stale on {{ or $labels.host $labels.instance }}";
               description = "The daily CVE report has not completed within the last 36 hours.";
               __dashboardUid__ = "cve";
               __panelId__ = "1";
@@ -356,7 +356,7 @@ let
             labels.severity = "warning";
             annotations = {
               summary = "CVE report reported {{ $value }} scanner error(s)";
-              description = "The latest CVE scan on {{ $labels.instance }} finished with {{ $value }} scanner error(s).";
+              description = "The latest CVE scan on {{ or $labels.host $labels.instance }} finished with {{ $value }} scanner error(s).";
               __dashboardUid__ = "cve";
               __panelId__ = "2";
             };
@@ -1260,6 +1260,104 @@ let
                   description = "Disk sda on 127.0.0.1:9633 reports 1 error(s) in its SMART self-test log.";
                   __dashboardUid__ = "zfs";
                   __panelId__ = "8";
+                };
+              }
+            ];
+          }
+        ];
+      }
+      {
+        name = "scrape-target-down-ephemeral-suppression";
+        interval = "1m";
+        input_series = [
+          {
+            series = ''up{instance="127.0.0.1:9100",job="node"}'';
+            values = "0+0x10";
+          }
+          {
+            series = ''up{instance="10.25.75.2:9100",job="node",host="ixo",ephemeral="true"}'';
+            values = "0+0x10";
+          }
+        ];
+        alert_rule_test = [
+          {
+            eval_time = "6m";
+            alertname = "ScrapeTargetDown";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  job = "node";
+                };
+                exp_annotations = {
+                  summary = "Scrape target node is down on 127.0.0.1:9100";
+                  description = "Prometheus has not been able to scrape node (127.0.0.1:9100) for more than 5 minutes.";
+                  __dashboardUid__ = "prometheus";
+                  __panelId__ = "24";
+                };
+              }
+            ];
+          }
+        ];
+      }
+      {
+        name = "remote-ephemeral-host-alerts-still-fire";
+        interval = "1m";
+        input_series = [
+          {
+            series = ''node_filesystem_avail_bytes{instance="10.25.75.2:9100",job="node",host="ixo",ephemeral="true",mountpoint="/"}'';
+            values = "10+0x15";
+          }
+          {
+            series = ''node_filesystem_size_bytes{instance="10.25.75.2:9100",job="node",host="ixo",ephemeral="true",mountpoint="/"}'';
+            values = "100+0x15";
+          }
+          {
+            series = ''node_systemd_unit_state{instance="10.25.75.2:9100",job="node",host="ixo",ephemeral="true",name="ollama.service",state="failed"}'';
+            values = "1+0x10";
+          }
+        ];
+        alert_rule_test = [
+          {
+            eval_time = "11m";
+            alertname = "DiskSpaceWarning";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "10.25.75.2:9100";
+                  job = "node";
+                  host = "ixo";
+                  ephemeral = "true";
+                  mountpoint = "/";
+                };
+                exp_annotations = {
+                  summary = "Low disk space on / (ixo)";
+                  description = "Mountpoint / on ixo has less than 15% free space remaining (10%).";
+                  __dashboardUid__ = "home";
+                  __panelId__ = "17";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "3m";
+            alertname = "SystemdUnitFailed";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "10.25.75.2:9100";
+                  job = "node";
+                  host = "ixo";
+                  name = "ollama.service";
+                };
+                exp_annotations = {
+                  summary = "Systemd unit failed: ollama.service";
+                  description = "Systemd unit ollama.service on ixo has been in failed state for more than 2 minutes. Inspect logs with: journalctl -u ollama.service -n 50 --no-pager";
+                  __dashboardUid__ = "systemd";
+                  __panelId__ = "5";
                 };
               }
             ];

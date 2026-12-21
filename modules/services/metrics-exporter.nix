@@ -1,6 +1,7 @@
-{ lib, ... }:
+{ self, lib, ... }:
 let
   inherit (import ../../lib/mk-service.nix) mkService;
+  network = import ../../lib/network.nix;
 in
 {
   flake.nixosModules.metrics-exporter = mkService {
@@ -9,6 +10,20 @@ in
     extraOptions =
       { config, lib, ... }:
       {
+        exposeOverWireguard = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = "Bind all enabled exporters to this host's WireGuard IPv4 address (from lib/network.nix) instead of 127.0.0.1, ordered after the WireGuard interface unit.";
+        };
+        listenAddress = lib.mkOption {
+          type = lib.types.str;
+          default =
+            if config.services.metrics-exporter.exposeOverWireguard then
+              (network.hosts.${config.networking.hostName}.wireguardIpv4 or "127.0.0.1")
+            else
+              "127.0.0.1";
+          description = "IP address on which Prometheus exporters and cAdvisor listen. Defaults to 127.0.0.1, or the host's WireGuard IPv4 when exposeOverWireguard is enabled.";
+        };
         smartctlDevices = lib.mkOption {
           type = lib.types.listOf lib.types.str;
           default = [ ];
@@ -68,11 +83,30 @@ in
         selfCfg,
         ...
       }:
+      let
+        wgInterface = config.services.wireguard.interface or "wg0";
+        wgDeps = lib.optionalAttrs selfCfg.exposeOverWireguard {
+          after = [ "wireguard-${wgInterface}.service" ];
+          wants = [ "wireguard-${wgInterface}.service" ];
+        };
+      in
       {
+        assertions = [
+          {
+            assertion = selfCfg.exposeOverWireguard -> config.services.wireguard.enable;
+            message = "services.metrics-exporter.exposeOverWireguard requires services.wireguard.enable = true.";
+          }
+          {
+            assertion =
+              selfCfg.exposeOverWireguard -> builtins.hasAttr config.networking.hostName network.hosts;
+            message = "Host '${config.networking.hostName}' has services.metrics-exporter.exposeOverWireguard enabled, but is not defined in lib/network.nix.";
+          }
+        ];
+
         services.prometheus.exporters = {
           node = {
             enable = true;
-            listenAddress = "127.0.0.1";
+            inherit (selfCfg) listenAddress;
             enabledCollectors = [
               "systemd"
               "processes"
@@ -82,12 +116,12 @@ in
           };
           smartctl = {
             enable = true;
-            listenAddress = "127.0.0.1";
+            inherit (selfCfg) listenAddress;
             devices = selfCfg.smartctlDevices;
           };
           process = lib.mkIf selfCfg.enableProcess {
             enable = true;
-            listenAddress = "127.0.0.1";
+            inherit (selfCfg) listenAddress;
             port = 9256;
             extraFlags = [ "-threads=false" ];
             settings.process_names = [
@@ -99,7 +133,7 @@ in
           };
           systemd = lib.mkIf selfCfg.enableSystemd {
             enable = true;
-            listenAddress = "127.0.0.1";
+            inherit (selfCfg) listenAddress;
             port = 9558;
             extraFlags = [
               "--systemd.collector.enable-ip-accounting"
@@ -109,12 +143,12 @@ in
           };
           zfs = lib.mkIf selfCfg.enableZfs {
             enable = true;
-            listenAddress = "127.0.0.1";
+            inherit (selfCfg) listenAddress;
             port = 9134;
           };
           wireguard = lib.mkIf selfCfg.enableWireguard {
             enable = true;
-            listenAddress = "127.0.0.1";
+            inherit (selfCfg) listenAddress;
             port = 9586;
             latestHandshakeDelay = true;
           };
@@ -122,7 +156,7 @@ in
 
         services.cadvisor = lib.mkIf selfCfg.enableCadvisor {
           enable = true;
-          listenAddress = "127.0.0.1";
+          inherit (selfCfg) listenAddress;
           port = selfCfg.cadvisorPort;
           extraOptions = [
             "--enable_metrics=cpu,memory,diskIO,oom_event,pressure"
@@ -156,18 +190,32 @@ in
 
         # Reading /proc/<pid>/io across all services requires CAP_DAC_READ_SEARCH and CAP_SYS_PTRACE.
         systemd.services = {
-          prometheus-process-exporter = lib.mkIf selfCfg.enableProcess {
-            serviceConfig = {
-              AmbientCapabilities = [
-                "CAP_DAC_READ_SEARCH"
-                "CAP_SYS_PTRACE"
-              ];
-              CapabilityBoundingSet = lib.mkForce [
-                "CAP_DAC_READ_SEARCH"
-                "CAP_SYS_PTRACE"
-              ];
-            };
-          };
+          prometheus-node-exporter = lib.mkIf selfCfg.exposeOverWireguard wgDeps;
+          prometheus-smartctl-exporter = lib.mkIf selfCfg.exposeOverWireguard wgDeps;
+          prometheus-systemd-exporter = lib.mkIf (
+            selfCfg.enableSystemd && selfCfg.exposeOverWireguard
+          ) wgDeps;
+          prometheus-zfs-exporter = lib.mkIf (selfCfg.enableZfs && selfCfg.exposeOverWireguard) wgDeps;
+          prometheus-wireguard-exporter = lib.mkIf (
+            selfCfg.enableWireguard && selfCfg.exposeOverWireguard
+          ) wgDeps;
+          cadvisor = lib.mkIf (selfCfg.enableCadvisor && selfCfg.exposeOverWireguard) wgDeps;
+
+          prometheus-process-exporter = lib.mkIf selfCfg.enableProcess (
+            wgDeps
+            // {
+              serviceConfig = {
+                AmbientCapabilities = [
+                  "CAP_DAC_READ_SEARCH"
+                  "CAP_SYS_PTRACE"
+                ];
+                CapabilityBoundingSet = lib.mkForce [
+                  "CAP_DAC_READ_SEARCH"
+                  "CAP_SYS_PTRACE"
+                ];
+              };
+            }
+          );
 
           prometheus-systemd-unit-health = lib.mkIf selfCfg.enableSystemdUnitHealth {
             description = "Export persistent systemd service failure metrics to Prometheus textfile collector";
@@ -587,6 +635,72 @@ in
                 raise SystemExit(1)
             EOF
             echo "OK: zfs-status py_compile and unit tests passed" > $out
+          '';
+
+      checks.metrics-exporter-wireguard =
+        let
+          ixoCfg = self.nixosConfigurations.ixo.config;
+          titanCfg = self.nixosConfigurations.titan.config;
+          exporterNames = [
+            "node"
+            "smartctl"
+            "process"
+            "systemd"
+            "zfs"
+            "wireguard"
+          ];
+          summarizeExporters =
+            hostCfg:
+            lib.genAttrs exporterNames (name: {
+              inherit (hostCfg.services.prometheus.exporters.${name}) enable listenAddress openFirewall;
+            })
+            // {
+              cadvisor = {
+                inherit (hostCfg.services.cadvisor) enable listenAddress;
+              };
+            };
+          checkedUnits = [
+            "prometheus-node-exporter"
+            "prometheus-smartctl-exporter"
+            "prometheus-process-exporter"
+            "prometheus-systemd-exporter"
+            "prometheus-wireguard-exporter"
+            "cadvisor"
+          ];
+          anyOpenFirewall = lib.any (
+            name: ixoCfg.services.prometheus.exporters.${name}.openFirewall
+          ) exporterNames;
+          summaryJson = pkgs.writeText "metrics-exporter-wireguard-summary.json" (
+            builtins.toJSON {
+              ixo = {
+                exporters = summarizeExporters ixoCfg;
+                inherit anyOpenFirewall;
+                allowedTCPPorts = ixoCfg.networking.firewall.allowedTCPPorts;
+                unitDeps = lib.genAttrs checkedUnits (name: {
+                  inherit (ixoCfg.systemd.services.${name}) after wants;
+                });
+              };
+              titan = {
+                exporters = summarizeExporters titanCfg;
+              };
+            }
+          );
+        in
+        pkgs.runCommand "metrics-exporter-wireguard-check"
+          {
+            nativeBuildInputs = [ pkgs.jq ];
+          }
+          ''
+            set -euo pipefail
+            jq -e '
+              (.ixo.exporters | del(.zfs) | all(.enable == true and .listenAddress == "10.25.75.2"))
+              and (.ixo.exporters.zfs.enable == false)
+              and (.ixo.anyOpenFirewall == false)
+              and ([9100, 9633, 9256, 9558, 9280, 9586] as $ports | (.ixo.allowedTCPPorts | map(select(. as $p | $ports | index($p) != null)) | length == 0))
+              and (.ixo.unitDeps | all((.after | index("wireguard-wg0.service") != null) and (.wants | index("wireguard-wg0.service") != null)))
+              and (.titan.exporters | all(.listenAddress == "127.0.0.1"))
+            ' ${summaryJson} >/dev/null
+            echo "OK: metrics-exporter WireGuard isolation checks passed for ixo and titan" > $out
           '';
     };
 }

@@ -87,6 +87,67 @@ in
         description = "Maximum persisted TSDB block size for Prometheus (units: B, KB, MB, GB, TB; excludes WAL and compaction headroom of ~15-20%).";
       };
       prometheusEnableAdminApi = lib.mkEnableOption "Prometheus Admin HTTP API (--web.enable-admin-api, bound to 127.0.0.1 only, required for TSDB hot snapshots)";
+      remoteHosts = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.submodule (
+            { name, ... }:
+            {
+              options = {
+                address = lib.mkOption {
+                  type = lib.types.str;
+                  default =
+                    (network.hosts.${name}
+                      or (throw "services.monitoring.remoteHosts.${name}.address must be set or '${name}' defined in lib/network.nix")
+                    ).wireguardIpv4;
+                  description = "Target IP address or hostname to scrape (defaults to the host's wireguardIpv4 from lib/network.nix).";
+                };
+                ephemeral = lib.mkOption {
+                  type = lib.types.bool;
+                  default = false;
+                  description = "Mark targets as ephemeral (e.g. laptops/workstations) so ScrapeTargetDown does not fire when powered off or offline.";
+                };
+                nodePort = lib.mkOption {
+                  type = lib.types.nullOr lib.types.port;
+                  default = 9100;
+                  description = "Remote node_exporter port, or null to disable.";
+                };
+                smartctlPort = lib.mkOption {
+                  type = lib.types.nullOr lib.types.port;
+                  default = 9633;
+                  description = "Remote smartctl_exporter port, or null to disable.";
+                };
+                processPort = lib.mkOption {
+                  type = lib.types.nullOr lib.types.port;
+                  default = 9256;
+                  description = "Remote process_exporter port, or null to disable.";
+                };
+                systemdPort = lib.mkOption {
+                  type = lib.types.nullOr lib.types.port;
+                  default = 9558;
+                  description = "Remote systemd_exporter port, or null to disable.";
+                };
+                cadvisorPort = lib.mkOption {
+                  type = lib.types.nullOr lib.types.port;
+                  default = 9280;
+                  description = "Remote cAdvisor port, or null to disable.";
+                };
+                zfsPort = lib.mkOption {
+                  type = lib.types.nullOr lib.types.port;
+                  default = null;
+                  description = "Remote zfs_exporter port, or null to disable.";
+                };
+                wireguardPort = lib.mkOption {
+                  type = lib.types.nullOr lib.types.port;
+                  default = 9586;
+                  description = "Remote wireguard_exporter port, or null to disable.";
+                };
+              };
+            }
+          )
+        );
+        default = { };
+        description = "Remote hosts to scrape over WireGuard (keyed by hostname).";
+      };
     };
     content =
       {
@@ -109,6 +170,32 @@ in
         useNtfy = config.services.ntfy.enable && alertmanagerNtfySecretExists;
         ntfyUrl = if useNtfy then "https://${config.services.ntfy.hostName}/${cfg.ntfyTopic}" else null;
         curatedDashboards = mkDashboards { inherit pkgs lib ntfyUrl; };
+        remoteStaticConfigs =
+          portAttr:
+          lib.concatLists (
+            lib.mapAttrsToList (
+              hostName: hostCfg:
+              let
+                port = hostCfg.${portAttr};
+              in
+              lib.optional (port != null) {
+                targets = [ "${hostCfg.address}:${toString port}" ];
+                labels = {
+                  host = hostName;
+                }
+                // lib.optionalAttrs hostCfg.ephemeral {
+                  ephemeral = "true";
+                };
+              }
+            ) cfg.remoteHosts
+          );
+        remoteNodeConfigs = remoteStaticConfigs "nodePort";
+        remoteSmartctlConfigs = remoteStaticConfigs "smartctlPort";
+        remoteProcessConfigs = remoteStaticConfigs "processPort";
+        remoteSystemdConfigs = remoteStaticConfigs "systemdPort";
+        remoteCadvisorConfigs = remoteStaticConfigs "cadvisorPort";
+        remoteZfsConfigs = remoteStaticConfigs "zfsPort";
+        remoteWireguardConfigs = remoteStaticConfigs "wireguardPort";
       in
       lib.mkMerge [
         secretGrafana.flake.nixosModules._grafana
@@ -212,7 +299,8 @@ in
                   {
                     targets = [ "127.0.0.1:${toString exporters.node.port}" ];
                   }
-                ];
+                ]
+                ++ remoteNodeConfigs;
               }
               {
                 job_name = "smartctl";
@@ -220,32 +308,33 @@ in
                   {
                     targets = [ "127.0.0.1:${toString exporters.smartctl.port}" ];
                   }
-                ];
+                ]
+                ++ remoteSmartctlConfigs;
               }
             ]
-            ++ lib.optional exporters.process.enable {
+            ++ lib.optional (exporters.process.enable || remoteProcessConfigs != [ ]) {
               job_name = "process";
-              static_configs = [
-                {
+              static_configs =
+                lib.optional exporters.process.enable {
                   targets = [ "127.0.0.1:${toString exporters.process.port}" ];
                 }
-              ];
+                ++ remoteProcessConfigs;
             }
-            ++ lib.optional exporters.systemd.enable {
+            ++ lib.optional (exporters.systemd.enable || remoteSystemdConfigs != [ ]) {
               job_name = "systemd";
-              static_configs = [
-                {
+              static_configs =
+                lib.optional exporters.systemd.enable {
                   targets = [ "127.0.0.1:${toString exporters.systemd.port}" ];
                 }
-              ];
+                ++ remoteSystemdConfigs;
             }
-            ++ lib.optional config.services.cadvisor.enable {
+            ++ lib.optional (config.services.cadvisor.enable || remoteCadvisorConfigs != [ ]) {
               job_name = "cadvisor";
-              static_configs = [
-                {
+              static_configs =
+                lib.optional config.services.cadvisor.enable {
                   targets = [ "127.0.0.1:${toString config.services.cadvisor.port}" ];
                 }
-              ];
+                ++ remoteCadvisorConfigs;
               metric_relabel_configs = [
                 {
                   source_labels = [ "id" ];
@@ -260,21 +349,21 @@ in
                 }
               ];
             }
-            ++ lib.optional exporters.zfs.enable {
+            ++ lib.optional (exporters.zfs.enable || remoteZfsConfigs != [ ]) {
               job_name = "zfs";
-              static_configs = [
-                {
+              static_configs =
+                lib.optional exporters.zfs.enable {
                   targets = [ "127.0.0.1:${toString exporters.zfs.port}" ];
                 }
-              ];
+                ++ remoteZfsConfigs;
             }
-            ++ lib.optional exporters.wireguard.enable {
+            ++ lib.optional (exporters.wireguard.enable || remoteWireguardConfigs != [ ]) {
               job_name = "wireguard";
-              static_configs = [
-                {
+              static_configs =
+                lib.optional exporters.wireguard.enable {
                   targets = [ "127.0.0.1:${toString exporters.wireguard.port}" ];
                 }
-              ];
+                ++ remoteWireguardConfigs;
               metric_relabel_configs = lib.mapAttrsToList (name: host: {
                 source_labels = [ "public_key" ];
                 regex = lib.escapeRegex host.publicKey;
@@ -499,7 +588,10 @@ in
                   services = {
                     locale-ch.enable = true;
                     metrics-exporter.enable = true;
-                    monitoring.enable = true;
+                    monitoring = {
+                      enable = true;
+                      remoteHosts.ixo.ephemeral = true;
+                    };
                     ntfy.enable = true;
                     caddy-extra.enable = true;
                     tinyauth-extra.enable = true;
@@ -625,6 +717,40 @@ in
               if bad:
                   print(f"Alert rules with for < 1m (below --rules.alert.for-grace-period=1m): {bad}", file=sys.stderr)
                   sys.exit(1)
+
+              with open("${testPrometheusYaml}", "r", encoding="utf-8") as fh:
+                  prom_cfg = yaml.safe_load(fh)
+
+              jobs = {sc["job_name"]: sc.get("static_configs", []) for sc in prom_cfg.get("scrape_configs", [])}
+              expected_remote = {
+                  "node": "10.25.75.2:9100",
+                  "smartctl": "10.25.75.2:9633",
+                  "process": "10.25.75.2:9256",
+                  "systemd": "10.25.75.2:9558",
+                  "cadvisor": "10.25.75.2:9280",
+                  "wireguard": "10.25.75.2:9586",
+              }
+              for job, target in expected_remote.items():
+                  scs = jobs.get(job, [])
+                  matched = [
+                      sc for sc in scs
+                      if target in sc.get("targets", [])
+                      and sc.get("labels") == {"host": "ixo", "ephemeral": "true"}
+                  ]
+                  if not matched:
+                      print(f"Missing expected remote scrape target {target} with labels on job {job}: {scs}", file=sys.stderr)
+                      sys.exit(1)
+
+              for sc in jobs.get("zfs", []):
+                  if any(t.startswith("10.25.75.2:") for t in sc.get("targets", [])):
+                      print(f"Unexpected zfs target for ixo: {sc}", file=sys.stderr)
+                      sys.exit(1)
+
+              for job, scs in jobs.items():
+                  for sc in scs:
+                      if any(t.startswith("127.0.0.1:") for t in sc.get("targets", [])) and sc.get("labels"):
+                          print(f"Local 127.0.0.1 target on job {job} must not have labels (preserves titan TSDB history): {sc}", file=sys.stderr)
+                          sys.exit(1)
               EOF
               jq -e '
                 (.ntfy.notification | has("headers") | not)
@@ -843,11 +969,14 @@ in
                       (.dashboard.templating.list | length == 1
                         and .[0].name == "instance"
                         and .[0].label == "Host"
+                        and (.[0].definition | contains("last_over_time(node_uname_info[30d])"))
+                        and (.[0].query.query | contains("last_over_time(node_uname_info[30d])"))
+                        and (.[0].current.value == "127.0.0.1")
                         and (.[0].regex | contains("(?<value>") and contains("(?<text>")))
                       and (.dashboard.links | length == 9
                         and all(.[]; .keepTime == true and .includeVars == true))
                     ' >/dev/null; then
-                      echo "Dashboard $uid is missing expected Host variable or consistent keepTime/includeVars links" >&2
+                      echo "Dashboard $uid is missing expected Host variable (30d lookback, titan default, host-IP capture) or consistent keepTime/includeVars links" >&2
                       echo "$cur_json" >&2
                       exit 1
                     fi
@@ -921,8 +1050,9 @@ in
                   if ! echo "$home_json" | jq -e '
                     (.dashboard.panels[] | select(.id == 23) | .type == "timeseries" and .fieldConfig.defaults.custom.spanNulls == false)
                     and (.dashboard.panels[] | select(.id == 24) | .type == "state-timeline" and .fieldConfig.defaults.custom.spanNulls == false)
+                    and ([.dashboard.panels[] | select(((.targets // []) | length > 0) and (.id as $id | [3, 6, 7] | index($id) == null)) | .targets[] | .expr] | all(contains("instance=~\"''${instance:regex}:.*\"")))
                   ' >/dev/null; then
-                    echo "Home uptime panels id=23/24 do not match expected types or spanNulls=false" >&2
+                    echo "Home uptime panels id=23/24 or multi-host instance filter check failed" >&2
                     echo "$home_json" >&2
                     exit 1
                   fi
@@ -1023,8 +1153,9 @@ in
                     and (.dashboard.panels[] | select(.id == 17) | .targets[0].expr | contains("container_pressure_io_waiting_seconds_total"))
                     and (.dashboard.panels[] | select(.id == 18) | .targets[0].expr | contains("systemd_service_restart_total"))
                     and (.dashboard.panels[] | select(.id == 19) | .type == "table")
+                    and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~\"''${instance:regex}:.*\"")))
                   ' >/dev/null; then
-                    echo "Systemd dashboard failed checks for Failed Systemd Units, removed panel 8, or Per-Service Resources panels 10-19" >&2
+                    echo "Systemd dashboard failed checks for Failed Systemd Units, removed panel 8, Per-Service Resources panels 10-19, or multi-host instance filter" >&2
                     echo "$systemd_json" >&2
                     exit 1
                   fi
@@ -1046,8 +1177,9 @@ in
                       and all(.targets[]; .expr | contains("sum by (groupname)"))
                       and (.targets[] | select(.refId == "A") | .expr | contains("groupname!=\"systemd\""))
                       and (.targets[] | select(.refId == "B") | .expr | contains("groupname!=\"systemd\"")))
+                    and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~\"''${instance:regex}:.*\"")))
                   ' >/dev/null; then
-                    echo "Processes dashboard failed checks for groupname!=\"systemd\" filter, panel descriptions, Open FDs timeseries panel 6, or sum by (groupname) merge safety on panel 5" >&2
+                    echo "Processes dashboard failed checks for groupname!=\"systemd\" filter, panel descriptions, Open FDs timeseries panel 6, sum by (groupname) merge safety on panel 5, or multi-host instance filter" >&2
                     echo "$processes_json" >&2
                     exit 1
                   fi
@@ -1058,6 +1190,7 @@ in
                     (.dashboard.panels[] | select(.id == 2) | (.targets | length == 2
                       and (.[0].legendFormat == "Package")
                       and (.[1].legendFormat == "Core Avg")))
+                    and (.dashboard.panels[] | select(.id == 4) | .targets[] | select(.refId == "B") | .expr | contains("instance=~\"''${instance:regex}:.*\""))
                     and (.dashboard.panels[] | select(.id == 7) | .fieldConfig.overrides |
                       any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
                         and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
@@ -1066,8 +1199,9 @@ in
                     and (.dashboard.panels[] | select(.id == 9) | (.description // "") | length > 0)
                     and (.dashboard.panels[] | select(.id == 10) | .targets[0].expr |
                       (contains("node_hwmon_freq_freq_mhz") and (contains("node_hwmon_sensor_label") | not)))
+                    and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~\"''${instance:regex}:.*\"")))
                   ' >/dev/null; then
-                    echo "Hardware dashboard failed checks for CPU Temps, VRAM capacity line, Fan description, or GPU Clocks query" >&2
+                    echo "Hardware dashboard failed checks for CPU Temps, VRAM capacity line, Fan description, GPU Clocks query, or multi-host instance filter" >&2
                     echo "$hardware_json" >&2
                     exit 1
                   fi
@@ -1087,9 +1221,20 @@ in
                       .type == "table" and (.targets | any(.[]; .expr | contains("zfs_vdev_errors"))))
                     and (.dashboard.panels[] | select(.id == 10) |
                       .type == "stat" and (.targets | any(.[]; .expr | contains("zfs_pool_scrub_end_timestamp_seconds"))))
+                    and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~\"''${instance:regex}:.*\"")))
                   ' >/dev/null; then
-                    echo "ZFS dashboard failed checks for ARC capacityLineOverride, SMART panel 8 queries, Vdev Errors panel 9, or Last Scrub Age panel 10" >&2
+                    echo "ZFS dashboard failed checks for ARC capacityLineOverride, SMART panel 8 queries, Vdev Errors panel 9, Last Scrub Age panel 10, or multi-host instance filter" >&2
                     echo "$zfs_json" >&2
+                    exit 1
+                  fi
+
+                  local wg_json
+                  wg_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/wireguard")"
+                  if ! echo "$wg_json" | jq -e '
+                    ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~\"''${instance:regex}:.*\"")))
+                  ' >/dev/null; then
+                    echo "WireGuard dashboard is missing multi-host instance filter" >&2
+                    echo "$wg_json" >&2
                     exit 1
                   fi
 
