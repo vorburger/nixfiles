@@ -84,8 +84,8 @@ mkHost {
           };
         };
 
-        programs.openscreen.enable = true;
-        programs.openscreen.captureMouseClicks = true;
+        # programs.openscreen.enable = true;
+        # programs.openscreen.captureMouseClicks = true;
 
         hardware.amdgpu.initrd.enable = true; # sets boot.initrd.kernelModules = ["amdgpu"];
 
