@@ -31,7 +31,7 @@ mkHost {
           owner = "root";
           group = "root";
           capabilities = "cap_perfmon=ep";
-          source = "${pkgs.nvtopPackages.intel}/bin/nvtop";
+          source = "${pkgs.nvtop}/bin/nvtop";
         };
 
         services.power.enable = true;

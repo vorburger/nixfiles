@@ -138,7 +138,7 @@ mkHost {
           package = unstable-pkgs.ollama-rocm;
         };
         environment.systemPackages = with unstable-pkgs; [
-          nvtopPackages.amd
+          nvtop
         ];
 
         # https://jellyfin.org
