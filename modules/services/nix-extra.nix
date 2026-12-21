@@ -30,9 +30,15 @@ in
           # 0 uses all available cores!
           cores = 0;
 
-          # Increase parallel HTTP connections for downloading binary cache substitutes
-          # 0 for unlimited (default is 25)
-          http-connections = 0;
+          # Disable HTTP/2 so libcurl opens parallel TCP connections (HTTP/1.1) instead of
+          # multiplexing all downloads onto a single TCP flow (which bottlenecks cache.nixos.org
+          # to ~4 MB/s on single-stream-limited Fastly peering paths).
+          http2 = false;
+
+          # Cap parallel HTTP connections (now actually used with http2 = false; 0 = unlimited
+          # risks NAT/socket churn or CDN rate-limiting) and raise concurrent binary cache downloads.
+          http-connections = 64;
+          max-substitution-jobs = 64;
 
           # Caching & performance
           eval-cache = true;
