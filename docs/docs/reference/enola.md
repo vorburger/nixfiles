@@ -108,7 +108,8 @@ services.backup.jobs.enola = {
    - Declared via `mkSecret` in `modules/services/enola.nix`.
    - Encrypted file: `secrets/encrypted/enola-github-token.age` (mode `0400`, owned by `enola-builder:enola-builder`).
    - Decrypted at boot time by titan's host key into `/run/secrets/enola-github-token`.
-   - Automatically consumed by `enola-builder` via `git config url."https://x-access-token:${TOKEN}@github.com/".insteadOf` without any interactive prompts.
+   - Automatically consumed by `enola-builder` purely in-memory via `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`, and `GIT_CONFIG_VALUE_0` (never persisted to `/var/lib/enola-builder/.gitconfig`) without any interactive prompts. On each run, any legacy persisted `url.https://x-access-token:*@github.com/.insteadOf` entries in `.gitconfig` are purged so PAT rotations take effect immediately.
+   - Recommended scope: fine-grained PAT restricted to `enola-dev/enola2` and `enola-dev/enola2ui` with **Contents: Read-only** permission (e.g. 365-day expiration).
 
 To edit either secret:
 

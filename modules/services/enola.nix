@@ -17,8 +17,29 @@ let
     group = "root";
     hosts = [ "titan" ];
   };
+  gitAuthSnippet = ''
+    # Purge any legacy persisted token rewrites from ~/.gitconfig so rotated tokens
+    # are never shadowed by an earlier equal-length insteadOf entry.
+    while IFS= read -r key; do
+      [ -n "$key" ] || continue
+      git config --global --remove-section "''${key%.insteadof}" || true
+    done < <(git config --global --name-only --get-regexp '^url\.https://x-access-token:.*@github\.com/\.insteadof$' 2>/dev/null || true)
+
+    GITHUB_TOKEN_FILE="''${ENOLA_GITHUB_TOKEN_FILE:-/run/secrets/enola-github-token}"
+    # Authenticate git with GitHub token secret in-memory (never persisted to ~/.gitconfig)
+    if [ -f "$GITHUB_TOKEN_FILE" ]; then
+      TOKEN="$(tr -d '\n\r ' <"$GITHUB_TOKEN_FILE")"
+      if [ -n "$TOKEN" ]; then
+        export GH_TOKEN="$TOKEN"
+        export GITHUB_TOKEN="$TOKEN"
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="url.https://x-access-token:''${TOKEN}@github.com/.insteadOf"
+        export GIT_CONFIG_VALUE_0="https://github.com/"
+      fi
+    fi
+  '';
 in
-_: {
+{ self, lib, ... }: {
   flake.secretRules =
     recipients:
     (secretGithubToken.flake.secretRules recipients) // (secretOrigin.flake.secretRules recipients);
@@ -130,15 +151,7 @@ _: {
           text = ''
             set -euo pipefail
             # Do *NOT* -x yet, to prevent token from landing in journal!
-
-            GITHUB_TOKEN_FILE="''${ENOLA_GITHUB_TOKEN_FILE:-/run/secrets/enola-github-token}"
-            # Authenticate git with GitHub token secret without requiring interactive YubiKey
-            if [ -f "$GITHUB_TOKEN_FILE" ]; then
-              TOKEN=$(tr -d '\n\r ' <"$GITHUB_TOKEN_FILE")
-              export GH_TOKEN="$TOKEN"
-              export GITHUB_TOKEN="$TOKEN"
-              git config --global url."https://x-access-token:''${TOKEN}@github.com/".insteadOf "https://github.com/"
-            fi
+            ${gitAuthSnippet}
 
             set -x
             # Prevent detached git gc/maintenance from being killed by systemd on oneshot exit
@@ -341,8 +354,9 @@ _: {
 
         systemd.services.enola-builder = lib.mkIf cfg.builder.enable {
           description = "Enola Automated Build and Deployment";
+          wants = [ "network-online.target" ];
           after = [
-            "network.target"
+            "network-online.target"
             "agenix.service"
           ];
           path = with pkgs; [
@@ -375,4 +389,67 @@ _: {
         };
       };
   };
+
+  perSystem =
+    { pkgs, system, ... }:
+    lib.optionalAttrs (system == "x86_64-linux") {
+      checks.enola-builder-git-auth =
+        let
+          testRunner = pkgs.writeShellScript "enola-builder-git-auth-test-runner" ''
+            set -euo pipefail
+            ${gitAuthSnippet}
+            git config --global gc.autoDetach false
+            git ls-remote --get-url https://github.com/enola-dev/enola2.git
+          '';
+        in
+        pkgs.runCommand "enola-builder-git-auth-check"
+          {
+            nativeBuildInputs = [
+              pkgs.bash
+              pkgs.coreutils
+              pkgs.git
+              pkgs.gnugrep
+            ];
+          }
+          ''
+            set -euo pipefail
+            unset XDG_CONFIG_HOME
+            export HOME="$TMPDIR/home"
+            mkdir -p "$HOME"
+
+            # Seed legacy persisted insteadOf entries (including mixed-case) plus an unrelated setting.
+            git config --global url."https://x-access-token:github_pat_OldExpiredMixedCase123@github.com/".insteadOf "https://github.com/"
+            git config --global url."https://x-access-token:ghp_OlderToken456@github.com/".insteadOf "https://github.com/"
+            git config --global user.name "KeepMe"
+
+            TOKEN_FILE="$TMPDIR/token"
+            printf 'github_pat_NewRotatedToken789\n' >"$TOKEN_FILE"
+
+            RESOLVED_URL="$(ENOLA_GITHUB_TOKEN_FILE="$TOKEN_FILE" ${testRunner})"
+
+            EXPECTED_URL="https://x-access-token:github_pat_NewRotatedToken789@github.com/enola-dev/enola2.git"
+            if [ "$RESOLVED_URL" != "$EXPECTED_URL" ]; then
+              echo "FAIL: expected resolved URL '$EXPECTED_URL', got '$RESOLVED_URL'" >&2
+              exit 1
+            fi
+
+            for forbidden in OldExpiredMixedCase123 OlderToken456 NewRotatedToken789 x-access-token; do
+              if grep -q "$forbidden" "$HOME/.gitconfig"; then
+                echo "FAIL: found forbidden token string '$forbidden' in $HOME/.gitconfig" >&2
+                cat "$HOME/.gitconfig" >&2
+                exit 1
+              fi
+            done
+
+            if [ "$(git config --global user.name)" != "KeepMe" ]; then
+              echo "FAIL: unrelated git config user.name was lost" >&2
+              exit 1
+            fi
+
+            # Ensure titan's configured enola-builder ExecStart evaluates cleanly.
+            test -n ${lib.escapeShellArg self.nixosConfigurations.titan.config.systemd.services.enola-builder.serviceConfig.ExecStart}
+
+            echo "OK: enola-builder git auth cleanup and in-memory rotation check passed" >"$out"
+          '';
+    };
 }
