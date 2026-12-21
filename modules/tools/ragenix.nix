@@ -75,10 +75,31 @@ let
       '';
     };
 
+  # Workaround for https://github.com/Foxboron/age-plugin-tpm/issues/51 (nixpkgs#598110):
+  # age 1.4.0 / rage 0.13.0 break `age1tag1...` (p256tagv2) recipients, so nixpkgs >= 26.11
+  # marks age-plugin-tpm as broken. nixfiles intentionally uses `age1tpm1...` plugin
+  # recipients (see docs/docs/reference/age.md), which age-plugin-tpm wraps and unwraps
+  # itself as `p256tag` v1, so it continues to work cleanly here.
+  agePluginTpm =
+    pkgs:
+    if pkgs.age-plugin-tpm.meta.broken or false then
+      pkgs.age-plugin-tpm.overrideAttrs (old: {
+        # Skip TestPlugin/tests, which tests `age1tag1...` with age >= 1.4 (p256tagv2).
+        checkFlags = (old.checkFlags or [ ]) ++ [
+          "-skip"
+          "^TestPlugin/tests$"
+        ];
+        meta = (old.meta or { }) // {
+          broken = false;
+        };
+      })
+    else
+      pkgs.age-plugin-tpm;
+
   secretPackages = pkgs: system: [
     pkgs.rage
     pkgs.ssh-to-age
-    pkgs.age-plugin-tpm
+    (agePluginTpm pkgs)
     pkgs.age-plugin-yubikey
     (wrappedRagenix pkgs system)
     # TODO: Replace pass with something like passage (or a better alternative) eventually
@@ -259,7 +280,7 @@ in
                       # Run age-plugin-tpm -y to convert TPM identities dynamically
                       try:
                           res = subprocess.run(
-                              ["${pkgs.age-plugin-tpm}/bin/age-plugin-tpm", "-y", "--tpm-recipient", "-o", "-"],
+                              ["${agePluginTpm pkgs}/bin/age-plugin-tpm", "-y", "--tpm-recipient", "-o", "-"],
                               input=text.encode(),
                               stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE,

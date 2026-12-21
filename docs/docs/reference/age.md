@@ -112,6 +112,9 @@ age-plugin-tpm --tpm-recipient -y -o tpm-public-key.txt ~/.config/age/identities
 > **Important Note for `ragenix` / `secrets.nix`**:
 > When generating TPM recipient public keys for use in `secrets.nix`, always use `age-plugin-tpm --tpm-recipient -y ...` to export the recipient in `age1tpm1...` format. The default `age1tag1...` (`p256tag`) format is currently not handled correctly during `ragenix` rekeying ([yaxitech/ragenix#170](https://github.com/yaxitech/ragenix/issues/170)).
 
+> **`age 1.4.0` / `rage 0.13.0` Compatibility Workaround**:
+> `age 1.4.0` and `rage 0.13.0` emit `p256tagv2` stanzas for `age1tag1...` recipients, which `age-plugin-tpm` `1.0.1` cannot decrypt yet ([Foxboron/age-plugin-tpm#51](https://github.com/Foxboron/age-plugin-tpm/issues/51)), causing `nixpkgs` (`>= 26.11`) to mark `age-plugin-tpm` as `broken`. Because `nixfiles` uses `age1tpm1...` plugin recipients (which `age-plugin-tpm` wraps and unwraps itself as `p256tag` v1), `modules/tools/ragenix.nix` locally overrides `meta.broken = false`. Do not switch to `age1tag1...` recipients until `#51` is resolved upstream.
+
 > **PIN / Passphrase Security Requirement**:
 > Always supply the `-p` / `--pin` flag when generating a TPM key. Without `-p`, any unprivileged process running under your user shell could silently ask the TPM chip to unseal and decrypt age secrets. With `-p`, `age-plugin-tpm` triggers a graphical/terminal `pinentry` prompt requiring human confirmation before the TPM releases the key.
 
