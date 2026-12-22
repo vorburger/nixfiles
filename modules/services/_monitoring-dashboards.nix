@@ -5,11 +5,16 @@
   lib ? pkgs.lib,
   ntfyUrl ? null,
   grafitoUrl ? null,
+  cveReportApiPort ? 9199,
 }:
 let
   ds = {
     type = "prometheus";
     uid = "prometheus";
+  };
+  infinityDs = {
+    type = "yesoreyeram-infinity-datasource";
+    uid = "infinity";
   };
 
   instanceVar = {
@@ -361,6 +366,8 @@ let
       y,
       w ? 12,
       h ? 6,
+      datasource ? ds,
+      filterable ? false,
       noValue ? "No data",
       transformations ? [ ],
       overrides ? [ ],
@@ -374,9 +381,9 @@ let
         targets
         transformations
         links
+        datasource
         ;
       type = "table";
-      datasource = ds;
       gridPos = {
         inherit
           x
@@ -391,8 +398,9 @@ let
           custom = {
             align = "auto";
             cellOptions.type = "auto";
-            inspect = false;
-          };
+            inspect = filterable;
+          }
+          // lib.optionalAttrs filterable { inherit filterable; };
         };
         inherit overrides;
       };
@@ -932,7 +940,7 @@ in
       (mkStat {
         id = 6;
         title = "Critical CVEs";
-        expr = ''sum(cve_report_vulnerabilities{severity="critical"})'';
+        expr = ''sum(cve_report_vulnerabilities{severity="critical",scope="userspace"})'';
         x = 20;
         y = 1;
         thresholds = [
@@ -3287,224 +3295,649 @@ in
     ];
   };
 
-  "cve.json" = mkDashboard {
-    uid = "cve";
-    title = "CVE Security Report";
-    panels = [
-      (mkStat {
-        id = 1;
-        title = "Last Scan Age";
-        expr = "time() - cve_report_last_run_timestamp_seconds";
-        x = 0;
-        y = 0;
-        unit = "s";
-        thresholds = [
+  "cve.json" =
+    let
+      codeScanningLinks = [
+        {
+          title = "GitHub Code Scanning";
+          url = "https://github.com/vorburger/nixfiles/security/code-scanning";
+          targetBlank = true;
+        }
+      ];
+      cveScopeVar = {
+        name = "cve_scope";
+        label = "Scope";
+        type = "custom";
+        query = "userspace,kernel";
+        multi = true;
+        includeAll = true;
+        allValue = "all";
+        current = {
+          selected = true;
+          text = [ "userspace" ];
+          value = [ "userspace" ];
+        };
+        options = [
           {
-            color = "green";
-            value = null;
+            selected = true;
+            text = "userspace";
+            value = "userspace";
           }
           {
-            color = "orange";
-            value = 93600;
-          }
-          {
-            color = "red";
-            value = 129600;
-          }
-        ];
-      })
-      (mkStat {
-        id = 2;
-        title = "Scanner Errors";
-        expr = "cve_report_errors";
-        x = 4;
-        y = 0;
-        thresholds = [
-          {
-            color = "green";
-            value = null;
-          }
-          {
-            color = "red";
-            value = 1;
+            selected = false;
+            text = "kernel";
+            value = "kernel";
           }
         ];
-      })
-      (mkStat {
-        id = 3;
-        title = "Critical (Active)";
-        expr = ''sum(cve_report_vulnerabilities{severity="critical"})'';
-        x = 8;
-        y = 0;
-        thresholds = [
+      };
+      cveSeverityVar = {
+        name = "cve_severity";
+        label = "Severity";
+        type = "custom";
+        query = "critical,high,medium,low,unknown";
+        multi = true;
+        includeAll = true;
+        allValue = "all";
+        current = {
+          selected = true;
+          text = [
+            "critical"
+            "high"
+          ];
+          value = [
+            "critical"
+            "high"
+          ];
+        };
+        options = [
           {
-            color = "green";
-            value = null;
+            selected = true;
+            text = "critical";
+            value = "critical";
           }
           {
-            color = "red";
-            value = 1;
-          }
-        ];
-      })
-      (mkStat {
-        id = 4;
-        title = "High (Fixable)";
-        expr = ''cve_report_vulnerabilities{severity="high",actionability="fixable_by_lock_update"}'';
-        x = 12;
-        y = 0;
-        thresholds = [
-          {
-            color = "green";
-            value = null;
+            selected = true;
+            text = "high";
+            value = "high";
           }
           {
-            color = "orange";
-            value = 1;
-          }
-        ];
-      })
-      (mkStat {
-        id = 5;
-        title = "Total Fixable";
-        expr = ''sum(cve_report_vulnerabilities{actionability="fixable_by_lock_update"})'';
-        x = 16;
-        y = 0;
-        thresholds = [
-          {
-            color = "green";
-            value = null;
+            selected = false;
+            text = "medium";
+            value = "medium";
           }
           {
-            color = "blue";
-            value = 1;
+            selected = false;
+            text = "low";
+            value = "low";
+          }
+          {
+            selected = false;
+            text = "unknown";
+            value = "unknown";
           }
         ];
-      })
-      (mkStat {
-        id = 6;
-        title = "Patched";
-        expr = "cve_report_summary_patched";
-        x = 20;
-        y = 0;
-        thresholds = [
+      };
+      cveActionabilityVar = {
+        name = "cve_actionability";
+        label = "Actionability";
+        type = "custom";
+        query = "fixable_by_lock_update,fixed_in_unstable,unfixed_upstream,unknown";
+        multi = true;
+        includeAll = true;
+        allValue = "all";
+        current = {
+          selected = true;
+          text = [ "All" ];
+          value = [ "$__all" ];
+        };
+        options = [
           {
-            color = "green";
-            value = null;
-          }
-        ];
-      })
-      (mkTimeseries {
-        id = 7;
-        title = "Active CVEs by Severity Over Time";
-        x = 0;
-        y = 4;
-        w = 12;
-        h = 8;
-        unit = "short";
-        min = 0;
-        stacking = "normal";
-        fillOpacity = 35;
-        targets = [
-          (mkTarget {
-            expr = "sum by (severity) (cve_report_vulnerabilities)";
-            legendFormat = "{{severity}}";
-          })
-        ];
-      })
-      (mkTimeseries {
-        id = 8;
-        title = "Active CVEs by Actionability Over Time";
-        x = 12;
-        y = 4;
-        w = 12;
-        h = 8;
-        unit = "short";
-        min = 0;
-        stacking = "normal";
-        fillOpacity = 35;
-        targets = [
-          (mkTarget {
-            expr = "sum by (actionability) (cve_report_vulnerabilities)";
-            legendFormat = "{{actionability}}";
-          })
-        ];
-      })
-      (mkTable {
-        id = 9;
-        title = "Vulnerabilities by Target";
-        x = 0;
-        y = 12;
-        w = 24;
-        h = 10;
-        targets = [
-          (mkTarget {
-            refId = "A";
-            expr = ''cve_report_target_vulnerabilities{severity="critical"}'';
-            instant = true;
-            format = "table";
-          })
-          (mkTarget {
-            refId = "B";
-            expr = ''cve_report_target_vulnerabilities{severity="high"}'';
-            instant = true;
-            format = "table";
-          })
-          (mkTarget {
-            refId = "C";
-            expr = ''cve_report_target_vulnerabilities{severity="medium"}'';
-            instant = true;
-            format = "table";
-          })
-          (mkTarget {
-            refId = "D";
-            expr = ''cve_report_target_vulnerabilities{severity="low"}'';
-            instant = true;
-            format = "table";
-          })
-          (mkTarget {
-            refId = "E";
-            expr = ''cve_report_target_vulnerabilities{severity="unknown"}'';
-            instant = true;
-            format = "table";
-          })
-          (mkTarget {
-            refId = "F";
-            expr = "cve_report_target_fixable";
-            instant = true;
-            format = "table";
-          })
-        ];
-        transformations = [
-          {
-            id = "merge";
-            options = { };
+            selected = false;
+            text = "fixable_by_lock_update";
+            value = "fixable_by_lock_update";
           }
           {
-            id = "organize";
-            options = {
-              excludeByName = {
-                Time = true;
-                __name__ = true;
-                instance = true;
-                job = true;
-                severity = true;
+            selected = false;
+            text = "fixed_in_unstable";
+            value = "fixed_in_unstable";
+          }
+          {
+            selected = false;
+            text = "unfixed_upstream";
+            value = "unfixed_upstream";
+          }
+          {
+            selected = false;
+            text = "unknown";
+            value = "unknown";
+          }
+        ];
+      };
+      cveTargetKindVar = {
+        name = "cve_target_kind";
+        label = "Target Group";
+        type = "custom";
+        query = "Hosts : host,Sub-flakes : flake,Packages & DevShells : package|devShell,All : .*";
+        multi = false;
+        includeAll = false;
+        current = {
+          selected = true;
+          text = "Hosts";
+          value = "host";
+        };
+        options = [
+          {
+            selected = true;
+            text = "Hosts";
+            value = "host";
+          }
+          {
+            selected = false;
+            text = "Sub-flakes";
+            value = "flake";
+          }
+          {
+            selected = false;
+            text = "Packages & DevShells";
+            value = "package|devShell";
+          }
+          {
+            selected = false;
+            text = "All";
+            value = ".*";
+          }
+        ];
+      };
+      cveSearchVar = {
+        name = "cve_search";
+        label = "Search";
+        type = "textbox";
+        query = "";
+        current = {
+          selected = true;
+          text = "";
+          value = "";
+        };
+        options = [
+          {
+            selected = true;
+            text = "";
+            value = "";
+          }
+        ];
+      };
+    in
+    mkDashboard {
+      uid = "cve";
+      title = "CVE Security Report";
+      templating = [
+        instanceVar
+        cveScopeVar
+        cveSeverityVar
+        cveActionabilityVar
+        cveTargetKindVar
+        cveSearchVar
+      ];
+      panels = [
+        (mkStat {
+          id = 1;
+          title = "Last Scan Age";
+          expr = "time() - cve_report_last_run_timestamp_seconds";
+          x = 0;
+          y = 0;
+          w = 4;
+          unit = "s";
+          thresholds = [
+            {
+              color = "green";
+              value = null;
+            }
+            {
+              color = "orange";
+              value = 93600;
+            }
+            {
+              color = "red";
+              value = 129600;
+            }
+          ];
+        })
+        (mkStat {
+          id = 2;
+          title = "Scanner Errors";
+          expr = "cve_report_errors";
+          x = 4;
+          y = 0;
+          w = 3;
+          thresholds = [
+            {
+              color = "green";
+              value = null;
+            }
+            {
+              color = "red";
+              value = 1;
+            }
+          ];
+        })
+        (mkStat {
+          id = 3;
+          title = "Critical (Userspace)";
+          expr = ''sum(cve_report_vulnerabilities{severity="critical",scope="userspace"})'';
+          x = 7;
+          y = 0;
+          w = 3;
+          links = codeScanningLinks;
+          thresholds = [
+            {
+              color = "green";
+              value = null;
+            }
+            {
+              color = "red";
+              value = 1;
+            }
+          ];
+        })
+        (mkStat {
+          id = 10;
+          title = "Critical (Kernel)";
+          expr = ''sum(cve_report_vulnerabilities{severity="critical",scope="kernel"})'';
+          x = 10;
+          y = 0;
+          w = 3;
+          thresholds = [
+            {
+              color = "green";
+              value = null;
+            }
+            {
+              color = "orange";
+              value = 1;
+            }
+          ];
+        })
+        (mkStat {
+          id = 4;
+          title = "High (Fixable)";
+          expr = ''sum(cve_report_vulnerabilities{severity="high",actionability="fixable_by_lock_update"})'';
+          x = 13;
+          y = 0;
+          w = 4;
+          links = codeScanningLinks;
+          thresholds = [
+            {
+              color = "green";
+              value = null;
+            }
+            {
+              color = "orange";
+              value = 1;
+            }
+          ];
+        })
+        (mkStat {
+          id = 5;
+          title = "Total Fixable";
+          expr = ''sum(cve_report_vulnerabilities{actionability="fixable_by_lock_update"})'';
+          x = 17;
+          y = 0;
+          w = 4;
+          links = codeScanningLinks;
+          thresholds = [
+            {
+              color = "green";
+              value = null;
+            }
+            {
+              color = "blue";
+              value = 1;
+            }
+          ];
+        })
+        (mkStat {
+          id = 6;
+          title = "Patched";
+          expr = "cve_report_summary_patched";
+          x = 21;
+          y = 0;
+          w = 3;
+          thresholds = [
+            {
+              color = "green";
+              value = null;
+            }
+          ];
+        })
+        (mkTimeseries {
+          id = 7;
+          title = "Active Userspace CVEs by Severity Over Time";
+          x = 0;
+          y = 4;
+          w = 12;
+          h = 8;
+          unit = "short";
+          min = 0;
+          stacking = "normal";
+          fillOpacity = 35;
+          targets = [
+            (mkTarget {
+              expr = ''sum by (severity) (cve_report_vulnerabilities{scope="userspace"})'';
+              legendFormat = "{{severity}}";
+            })
+          ];
+        })
+        (mkTimeseries {
+          id = 8;
+          title = "Active Userspace CVEs by Actionability Over Time";
+          x = 12;
+          y = 4;
+          w = 12;
+          h = 8;
+          unit = "short";
+          min = 0;
+          stacking = "normal";
+          fillOpacity = 35;
+          targets = [
+            (mkTarget {
+              expr = ''sum by (actionability) (cve_report_vulnerabilities{scope="userspace"})'';
+              legendFormat = "{{actionability}}";
+            })
+          ];
+        })
+        (mkTable {
+          id = 9;
+          title = "Vulnerabilities by Target";
+          x = 0;
+          y = 12;
+          w = 24;
+          h = 8;
+          sortBy = [
+            {
+              displayName = "Critical";
+              desc = true;
+            }
+            {
+              displayName = "High";
+              desc = true;
+            }
+          ];
+          targets = [
+            (mkTarget {
+              refId = "A";
+              expr = ''sum by (target) (cve_report_target_vulnerabilities{target_kind=~"$cve_target_kind",severity="critical",scope="userspace"})'';
+              instant = true;
+              format = "table";
+            })
+            (mkTarget {
+              refId = "B";
+              expr = ''sum by (target) (cve_report_target_vulnerabilities{target_kind=~"$cve_target_kind",severity="high",scope="userspace"})'';
+              instant = true;
+              format = "table";
+            })
+            (mkTarget {
+              refId = "C";
+              expr = ''sum by (target) (cve_report_target_vulnerabilities{target_kind=~"$cve_target_kind",severity="medium",scope="userspace"})'';
+              instant = true;
+              format = "table";
+            })
+            (mkTarget {
+              refId = "D";
+              expr = ''sum by (target) (cve_report_target_vulnerabilities{target_kind=~"$cve_target_kind",severity="low",scope="userspace"})'';
+              instant = true;
+              format = "table";
+            })
+            (mkTarget {
+              refId = "E";
+              expr = ''sum by (target) (cve_report_target_vulnerabilities{target_kind=~"$cve_target_kind",severity="unknown",scope="userspace"})'';
+              instant = true;
+              format = "table";
+            })
+            (mkTarget {
+              refId = "F";
+              expr = ''sum by (target) (cve_report_target_vulnerabilities{target_kind=~"$cve_target_kind",scope="kernel"})'';
+              instant = true;
+              format = "table";
+            })
+            (mkTarget {
+              refId = "G";
+              expr = ''sum by (target) (cve_report_target_fixable{target_kind=~"$cve_target_kind"})'';
+              instant = true;
+              format = "table";
+            })
+          ];
+          transformations = [
+            {
+              id = "merge";
+              options = { };
+            }
+            {
+              id = "organize";
+              options = {
+                excludeByName = {
+                  Time = true;
+                };
+                renameByName = {
+                  target = "Target";
+                  "Value #A" = "Critical";
+                  "Value #B" = "High";
+                  "Value #C" = "Medium";
+                  "Value #D" = "Low";
+                  "Value #E" = "Unknown";
+                  "Value #F" = "Kernel";
+                  "Value #G" = "Fixable";
+                };
               };
-              renameByName = {
-                target = "Target";
-                "Value #A" = "Critical";
-                "Value #B" = "High";
-                "Value #C" = "Medium";
-                "Value #D" = "Low";
-                "Value #E" = "Unknown";
-                "Value #F" = "Fixable";
+            }
+          ];
+        })
+        (mkRow {
+          id = 12;
+          title = "Active CVE Details";
+          y = 20;
+        })
+        (mkTable {
+          id = 11;
+          title = "Active Vulnerabilities";
+          x = 0;
+          y = 21;
+          w = 24;
+          h = 18;
+          datasource = infinityDs;
+          filterable = true;
+          noValue = "No matching CVEs (check Scope/Severity/Search filters)";
+          targets = [
+            {
+              datasource = infinityDs;
+              refId = "A";
+              type = "json";
+              source = "url";
+              format = "table";
+              parser = "backend";
+              url = "http://127.0.0.1:${toString cveReportApiPort}/vulns.json?severity=\${cve_severity:pipe}&scope=\${cve_scope:pipe}&actionability=\${cve_actionability:pipe}&target_kind=\${cve_target_kind:percentencode}&q=\${cve_search:percentencode}";
+              url_options = {
+                method = "GET";
+                data = "";
               };
-            };
-          }
-        ];
-      })
-    ];
-  };
+              root_selector = "";
+              columns = [
+                {
+                  selector = "severity";
+                  text = "Severity";
+                  type = "string";
+                }
+                {
+                  selector = "cvss";
+                  text = "CVSS";
+                  type = "number";
+                }
+                {
+                  selector = "vuln_id";
+                  text = "CVE";
+                  type = "string";
+                }
+                {
+                  selector = "scope";
+                  text = "Scope";
+                  type = "string";
+                }
+                {
+                  selector = "package";
+                  text = "Package";
+                  type = "string";
+                }
+                {
+                  selector = "versions";
+                  text = "Version";
+                  type = "string";
+                }
+                {
+                  selector = "fixed_versions";
+                  text = "Fixed In";
+                  type = "string";
+                }
+                {
+                  selector = "actionability";
+                  text = "Actionability";
+                  type = "string";
+                }
+                {
+                  selector = "targets";
+                  text = "Targets";
+                  type = "string";
+                }
+                {
+                  selector = "description";
+                  text = "Description";
+                  type = "string";
+                }
+                {
+                  selector = "tracker_label";
+                  text = "Tracker";
+                  type = "string";
+                }
+                {
+                  selector = "pr_label";
+                  text = "Nixpkgs PR";
+                  type = "string";
+                }
+                {
+                  selector = "url";
+                  text = "URL";
+                  type = "string";
+                }
+                {
+                  selector = "tracker_url";
+                  text = "TrackerURL";
+                  type = "string";
+                }
+                {
+                  selector = "pr_url";
+                  text = "PRURL";
+                  type = "string";
+                }
+              ];
+            }
+          ];
+          overrides = [
+            (fieldOverride "Severity" [
+              (prop "custom.width" 90)
+              (prop "custom.cellOptions" {
+                type = "color-background";
+                mode = "basic";
+              })
+              (prop "mappings" [
+                {
+                  type = "value";
+                  options = {
+                    critical = {
+                      color = "red";
+                      text = "critical";
+                    };
+                    high = {
+                      color = "orange";
+                      text = "high";
+                    };
+                    medium = {
+                      color = "yellow";
+                      text = "medium";
+                    };
+                    low = {
+                      color = "blue";
+                      text = "low";
+                    };
+                    unknown = {
+                      color = "text";
+                      text = "unknown";
+                    };
+                  };
+                }
+              ])
+            ])
+            (fieldOverride "CVSS" [
+              (prop "custom.width" 65)
+              (prop "decimals" 1)
+            ])
+            (fieldOverride "CVE" [
+              (prop "custom.width" 145)
+              (prop "links" [
+                {
+                  title = "Open NVD / OSV Advisory";
+                  url = "\${__data.fields[\"URL\"]}";
+                  targetBlank = true;
+                }
+              ])
+            ])
+            (fieldOverride "Scope" [ (prop "custom.width" 90) ])
+            (fieldOverride "Package" [ (prop "custom.width" 130) ])
+            (fieldOverride "Version" [ (prop "custom.width" 110) ])
+            (fieldOverride "Fixed In" [ (prop "custom.width" 100) ])
+            (fieldOverride "Actionability" [
+              (prop "custom.width" 155)
+              (prop "mappings" [
+                {
+                  type = "value";
+                  options = {
+                    fixable_by_lock_update.text = "Fixable (flake update)";
+                    fixed_in_unstable.text = "Fixed in unstable";
+                    unfixed_upstream.text = "Unfixed upstream";
+                    unknown.text = "Unknown";
+                  };
+                }
+              ])
+            ])
+            (fieldOverride "Targets" [ (prop "custom.width" 150) ])
+            (fieldOverride "Description" [
+              (prop "custom.wrapText" true)
+              (prop "custom.minWidth" 360)
+            ])
+            (fieldOverride "Tracker" [
+              (prop "custom.width" 85)
+              (prop "links" [
+                {
+                  title = "NixOS Security Tracker";
+                  url = "\${__data.fields[\"TrackerURL\"]}";
+                  targetBlank = true;
+                }
+              ])
+            ])
+            (fieldOverride "Nixpkgs PR" [
+              (prop "custom.width" 120)
+              (prop "links" [
+                {
+                  title = "Nixpkgs PR";
+                  url = "\${__data.fields[\"PRURL\"]}";
+                  targetBlank = true;
+                }
+              ])
+            ])
+            (fieldOverride "URL" [ (prop "custom.hidden" true) ])
+            (fieldOverride "TrackerURL" [ (prop "custom.hidden" true) ])
+            (fieldOverride "PRURL" [ (prop "custom.hidden" true) ])
+          ];
+        })
+      ];
+    };
 
   "prometheus.json" = mkDashboard {
     uid = "prometheus";

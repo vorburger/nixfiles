@@ -411,6 +411,108 @@ class AggregationAndReportTests(unittest.TestCase):
             self.assertIn("`flakes/bun:default`", md)
             self.assertIn("`ixo`", md)
 
+    def test_lock_unchanged_classifies_as_unfixed_upstream(self) -> None:
+        target = "legacyPackages.x86_64-linux.cve-closures.nixpkgs"
+        raw = {
+            "schema_version": 2,
+            "flakeref": "/repo",
+            "input_name": "nixpkgs",
+            "unstable_ref": "",
+            "scanned_targets": [["/repo", target]],
+            "completed_scans": [["/repo", target, "current"]],
+            "errors": {},
+            "comparison_state": {
+                "lock_updated": {
+                    "show": False,
+                    "skip_reason": "Skipped upstream comparison: updating `nixpkgs` did not change `flake.lock`.",
+                },
+                "nix_unstable": {"show": False, "skip_reason": ""},
+            },
+            "evidence_findings": [],
+            "scan_rows": [
+                {
+                    "target": target,
+                    "pintype": "current",
+                    "vuln_id": "CVE-2026-2001",
+                    "package": "openssl",
+                    "severity": "critical",
+                    "version_local": "3.0.0",
+                    "whitelist": "False",
+                }
+            ],
+        }
+        unified = cve.aggregate_findings(
+            repo=Path("/repo"),
+            git_rev="abc123",
+            git_dirty=False,
+            relock_enabled=True,
+            triage_file=None,
+            run_records=[
+                {
+                    "run_id": "union-nixpkgs",
+                    "group": "union-nixpkgs",
+                    "flakeref": "/repo",
+                    "input_name": "nixpkgs",
+                    "unstable_ref": "",
+                    "raw": raw,
+                    "raw_rel": "raw/union-nixpkgs.json",
+                    "sarif_rel": None,
+                    "target_meta": {target: {"kind": "union", "short_name": "nixpkgs"}},
+                }
+            ],
+        )
+        self.assertEqual(unified["findings"][0]["actionability"], "unfixed_upstream")
+        self.assertEqual(unified["summary"]["unfixed_upstream"], 1)
+        self.assertEqual(unified["summary"]["actionability_unknown"], 0)
+
+    def test_resolve_member_drvs_fast_path_and_fallback(self) -> None:
+        repo = Path("/repo")
+        sub_dir = repo / "flakes" / "bun"
+        members = [
+            cve.TargetSpec(
+                group="flakes-bun",
+                flakeref=str(sub_dir),
+                flake_dir=sub_dir,
+                sarif_location="flakes/bun/flake.nix",
+                input_name="nixpkgs",
+                unstable_ref="",
+                kind="devShell",
+                short_name="default",
+                target_attr="devShells.x86_64-linux.default",
+            )
+        ]
+
+        fast_proc = mock.Mock(
+            returncode=0,
+            stdout=json.dumps({"flakes/bun:default": "/nix/store/aaa-bun.drv"}),
+            stderr="",
+        )
+        with mock.patch("subprocess.run", return_value=fast_proc) as run_mock:
+            res = cve._resolve_member_drvs(
+                repo, "x86_64-linux", members, channel="nixpkgs"
+            )
+        self.assertEqual(res, {"flakes/bun:default": "/nix/store/aaa-bun.drv"})
+        self.assertEqual(run_mock.call_count, 1)
+        self.assertIn("cve-closure-members", run_mock.call_args.args[0][-1])
+
+        fail_fast = mock.Mock(returncode=1, stdout="", stderr="missing attr")
+        ok_fallback = mock.Mock(
+            returncode=0,
+            stdout=json.dumps({"flakes/bun:default": "/nix/store/bbb-bun.drv"}),
+            stderr="",
+        )
+        with mock.patch(
+            "subprocess.run", side_effect=[fail_fast, ok_fallback]
+        ) as run_mock:
+            res = cve._resolve_member_drvs(
+                repo, "x86_64-linux", members, channel="nixpkgs"
+            )
+        self.assertEqual(res, {"flakes/bun:default": "/nix/store/bbb-bun.drv"})
+        self.assertEqual(run_mock.call_count, 2)
+        fallback_expr = run_mock.call_args_list[1].args[0][-1]
+        self.assertIn('import (/. + "/repo/flakes/bun/flake.nix")', fallback_expr)
+        self.assertNotIn('import "/repo/flakes/bun/flake.nix"', fallback_expr)
+
 
 class TokenFailFastTests(unittest.TestCase):
     def test_report_fails_fast_without_gh_token(self) -> None:

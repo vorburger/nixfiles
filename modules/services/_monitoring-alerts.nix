@@ -363,19 +363,19 @@ let
           }
           {
             alert = "CveCriticalIncreased";
-            expr = ''(sum(cve_report_vulnerabilities{severity="critical"}) - sum(cve_report_vulnerabilities{severity="critical"} offset 24h)) > 0'';
+            expr = ''(sum(cve_report_vulnerabilities{severity="critical",scope="userspace"}) - sum(cve_report_vulnerabilities{severity="critical",scope="userspace"} offset 24h)) > 0'';
             for = "5m";
             labels.severity = "critical";
             annotations = {
-              summary = "Critical CVE count increased by {{ $value }} in 24h";
-              description = "Active critical vulnerability count increased compared to 24 hours ago. Inspect https://grafana.home.vorburger.ch/d/cve.";
+              summary = "Userspace critical CVE count increased by {{ $value }} in 24h";
+              description = "Active unique userspace critical vulnerability count increased compared to 24 hours ago. Inspect https://grafana.home.vorburger.ch/d/cve.";
               __dashboardUid__ = "cve";
               __panelId__ = "7";
             };
           }
           {
             alert = "CveHighFixableIncreased";
-            expr = ''(cve_report_vulnerabilities{severity="high",actionability="fixable_by_lock_update"} - (cve_report_vulnerabilities{severity="high",actionability="fixable_by_lock_update"} offset 24h)) > 0'';
+            expr = ''(sum(cve_report_vulnerabilities{severity="high",actionability="fixable_by_lock_update"}) - sum(cve_report_vulnerabilities{severity="high",actionability="fixable_by_lock_update"} offset 24h)) > 0'';
             for = "5m";
             labels.severity = "warning";
             annotations = {
@@ -689,16 +689,21 @@ let
         interval = "1m";
         input_series = [
           {
-            series = ''cve_report_vulnerabilities{severity="critical",actionability="unfixed_upstream"}'';
-            values = "177+0x1460";
+            series = ''cve_report_vulnerabilities{severity="critical",actionability="unfixed_upstream",scope="userspace"}'';
+            values = "12+0x1460";
           }
           {
-            series = ''cve_report_vulnerabilities{severity="high",actionability="fixable_by_lock_update"}'';
-            values = "308+0x1460";
+            # Kernel critical churn should NOT trigger CveCriticalIncreased.
+            series = ''cve_report_vulnerabilities{severity="critical",actionability="unfixed_upstream",scope="kernel"}'';
+            values = "8+0x1440 15+0x20";
           }
           {
-            series = ''cve_report_vulnerabilities{severity="high",actionability="unfixed_upstream"}'';
-            values = "686+0x1440 700+0x20";
+            series = ''cve_report_vulnerabilities{severity="high",actionability="fixable_by_lock_update",scope="userspace"}'';
+            values = "3+0x1460";
+          }
+          {
+            series = ''cve_report_vulnerabilities{severity="high",actionability="unfixed_upstream",scope="userspace"}'';
+            values = "200+0x1440 210+0x20";
           }
         ];
         alert_rule_test = [
@@ -719,12 +724,12 @@ let
         interval = "1m";
         input_series = [
           {
-            series = ''cve_report_vulnerabilities{severity="critical",actionability="unfixed_upstream"}'';
-            values = "177+0x1440 179+0x20";
+            series = ''cve_report_vulnerabilities{severity="critical",actionability="unfixed_upstream",scope="userspace"}'';
+            values = "12+0x1440 14+0x20";
           }
           {
-            series = ''cve_report_vulnerabilities{severity="high",actionability="fixable_by_lock_update"}'';
-            values = "308+0x1440 310+0x20";
+            series = ''cve_report_vulnerabilities{severity="high",actionability="fixable_by_lock_update",scope="userspace"}'';
+            values = "3+0x1440 5+0x20";
           }
         ];
         alert_rule_test = [
@@ -737,8 +742,8 @@ let
                   severity = "critical";
                 };
                 exp_annotations = {
-                  summary = "Critical CVE count increased by 2 in 24h";
-                  description = "Active critical vulnerability count increased compared to 24 hours ago. Inspect https://grafana.home.vorburger.ch/d/cve.";
+                  summary = "Userspace critical CVE count increased by 2 in 24h";
+                  description = "Active unique userspace critical vulnerability count increased compared to 24 hours ago. Inspect https://grafana.home.vorburger.ch/d/cve.";
                   __dashboardUid__ = "cve";
                   __panelId__ = "7";
                 };
@@ -752,7 +757,6 @@ let
               {
                 exp_labels = {
                   severity = "warning";
-                  actionability = "fixable_by_lock_update";
                 };
                 exp_annotations = {
                   summary = "High fixable CVE count increased by 2 in 24h";

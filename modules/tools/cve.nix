@@ -165,6 +165,24 @@
           nixpkgs = mkUnionClosure "nixpkgs" pkgs unstableMembers;
         };
 
+      legacyPackages.cve-closure-members =
+        lib.optionalAttrs (stableMembers != [ ]) {
+          nixpkgs-stable = builtins.listToAttrs (
+            map (m: {
+              inherit (m) name;
+              value = m.path.drvPath;
+            }) stableMembers
+          );
+        }
+        // lib.optionalAttrs (unstableMembers != [ ]) {
+          nixpkgs = builtins.listToAttrs (
+            map (m: {
+              inherit (m) name;
+              value = m.path.drvPath;
+            }) unstableMembers
+          );
+        };
+
       packages = {
         cve-scan = (mkCveBin "cve-scan") // {
           meta.mainProgram = "cve-scan";
@@ -188,7 +206,8 @@
           cve-upload
           ;
         cve-tests = pkgs.runCommand "cve-tests" { buildInputs = [ cvePython ]; } ''
-          python3 -m unittest discover -s ${./cve} -p 'test_*.py' -v
+          CVE_REPORT_API_PATH=${../services/_cve-report-api.py} python3 -m unittest discover -s ${./cve} -p 'test_*.py' -v
+          python3 -c 'import pathlib, sys; sys.path.insert(0, "${./cve}"); import cve; cve.load_triage_yaml(pathlib.Path("${../../security/cve-triage.yaml}"))'
           touch $out
         '';
       };

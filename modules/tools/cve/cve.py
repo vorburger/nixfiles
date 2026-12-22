@@ -714,11 +714,40 @@ def plan_union_targets(
 
 
 def _resolve_member_drvs(
-    repo: Path, system: str, members: Sequence[TargetSpec]
+    repo: Path,
+    system: str,
+    members: Sequence[TargetSpec],
+    *,
+    channel: str | None = None,
 ) -> dict[str, str]:
     """Batch-resolve .drvPath for union member targets via nix eval."""
     if not members:
         return {}
+    if channel:
+        fast_expr = (
+            f'let root = builtins.getFlake "path:{repo}"; '
+            f'members = ((root.legacyPackages or {{}})."{system}" or {{}})."cve-closure-members" or {{}}; '
+            f'in members."{channel}" or {{}}'
+        )
+        fast_proc = subprocess.run(
+            ["nix", "eval", "--json", "--impure", "--expr", fast_expr],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=_strip_token_env(os.environ),
+        )
+        if fast_proc.returncode == 0:
+            try:
+                fast_data = json.loads(fast_proc.stdout)
+            except json.JSONDecodeError:
+                fast_data = None
+            if isinstance(fast_data, dict) and fast_data:
+                return {
+                    str(k): str(v)
+                    for k, v in fast_data.items()
+                    if isinstance(v, str) and v
+                }
+
     lines: list[str] = []
     for m in members:
         label = member_label_for_target(m, repo)
@@ -733,7 +762,7 @@ def _resolve_member_drvs(
                 continue
         else:
             sub = (
-                f'(let sf = import "{m.flake_dir}/flake.nix"; '
+                f'(let sf = import (/. + "{m.flake_dir}/flake.nix"); '
                 f"in sf.outputs {{ self = sf; inherit (root.inputs) nixpkgs; }})"
             )
             if m.kind == "host":
@@ -759,6 +788,12 @@ def _resolve_member_drvs(
         env=_strip_token_env(os.environ),
     )
     if proc.returncode != 0:
+        err_snippet = (proc.stderr or proc.stdout or "").strip().splitlines()
+        summary = " | ".join(err_snippet[:5]) if err_snippet else "unknown error"
+        print(
+            f"Warning: failed to resolve member derivations for attribution: {summary}",
+            file=sys.stderr,
+        )
         return {}
     try:
         data = json.loads(proc.stdout)
@@ -922,6 +957,17 @@ def _comparison_enabled(raw: Mapping[str, Any], pintype: str) -> bool:
     return isinstance(entry, dict) and entry.get("show") is True
 
 
+def _comparison_unchanged(raw: Mapping[str, Any], pintype: str) -> bool:
+    state = raw.get("comparison_state") or {}
+    if not isinstance(state, dict):
+        return False
+    entry = state.get(pintype)
+    if not isinstance(entry, dict) or entry.get("show") is not False:
+        return False
+    reason = str(entry.get("skip_reason") or "").lower()
+    return "did not change" in reason
+
+
 def _completed_pin_set(raw: Mapping[str, Any]) -> set[tuple[str, str]]:
     completed: set[tuple[str, str]] = set()
     for item in raw.get("completed_scans") or []:
@@ -1082,6 +1128,7 @@ def aggregate_findings(
                 and (target, PIN_LOCK_UPDATED) in completed
                 and (target, PIN_LOCK_UPDATED) not in error_pins
             )
+            lock_unchanged = _comparison_unchanged(raw, PIN_LOCK_UPDATED)
             unstable_ok = (
                 unstable_enabled
                 and (target, PIN_NIX_UNSTABLE) in completed
@@ -1104,7 +1151,7 @@ def aggregate_findings(
                     actionability = "fixable_by_lock_update"
                 elif unstable_ok and key not in unstable_keys:
                     actionability = "fixed_in_unstable"
-                elif lock_ok or unstable_ok:
+                elif lock_ok or unstable_ok or lock_unchanged:
                     actionability = "unfixed_upstream"
                 else:
                     actionability = "unknown"
@@ -1798,7 +1845,9 @@ def run_scan_phase(args: argparse.Namespace) -> dict[str, Any]:
                 )
                 drv_to_members: dict[str, set[str]] = {}
                 if run_members:
-                    member_drvs = _resolve_member_drvs(repo, args.system, run_members)
+                    member_drvs = _resolve_member_drvs(
+                        repo, args.system, run_members, channel=run_spec.input_name
+                    )
                     drv_to_members = build_drv_to_members(member_drvs)
                 run_records.append(
                     {

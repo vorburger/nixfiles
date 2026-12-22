@@ -73,7 +73,10 @@ mkHost {
         services.nixarr.enable = !vmTest;
         services.cve-report = {
           enable = !vmTest;
-          githubUpload.enable = true;
+          githubUpload = {
+            enable = true;
+            excludePackages = [ "linux" ];
+          };
         };
 
         # https://gemini.google.com/app/f5b916a13356f424

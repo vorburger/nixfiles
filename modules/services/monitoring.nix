@@ -56,6 +56,11 @@ in
         default = 8081;
         description = "Localhost port for grafana-image-renderer.";
       };
+      cveReportApiPort = lib.mkOption {
+        type = lib.types.port;
+        default = 9199;
+        description = "Localhost port for cve-report-api queried by Grafana Infinity.";
+      };
       prometheusPort = lib.mkOption {
         type = lib.types.port;
         default = 9092;
@@ -171,6 +176,11 @@ in
         ntfyUrl = if useNtfy then "https://${config.services.ntfy.hostName}/${cfg.ntfyTopic}" else null;
         grafitoUrl =
           if config.services.grafito.enable then "https://${config.services.grafito.hostName}" else null;
+        cveApiPort =
+          if config.services.cve-report.enable or false then
+            (config.services.cve-report.apiPort or cfg.cveReportApiPort)
+          else
+            cfg.cveReportApiPort;
         curatedDashboards = mkDashboards {
           inherit
             pkgs
@@ -178,6 +188,7 @@ in
             ntfyUrl
             grafitoUrl
             ;
+          cveReportApiPort = cveApiPort;
         };
         remoteStaticConfigs =
           portAttr:
@@ -438,6 +449,10 @@ in
 
           services.grafana = {
             enable = true;
+            declarativePlugins = with pkgs.grafanaPlugins; [
+              prometheus
+              yesoreyeram-infinity-datasource
+            ];
             settings = {
               server = {
                 http_addr = "127.0.0.1";
@@ -495,6 +510,10 @@ in
                     name = "Alertmanager";
                     orgId = 1;
                   }
+                  {
+                    name = "Infinity";
+                    orgId = 1;
+                  }
                 ];
                 datasources = [
                   {
@@ -515,6 +534,15 @@ in
                     jsonData = {
                       implementation = "prometheus";
                       handleGrafanaManagedAlerts = false;
+                    };
+                  }
+                  {
+                    name = "Infinity";
+                    uid = "infinity";
+                    type = "yesoreyeram-infinity-datasource";
+                    access = "proxy";
+                    jsonData = {
+                      allowedHosts = [ "http://127.0.0.1:${toString cveApiPort}" ];
                     };
                   }
                 ];
@@ -612,8 +640,206 @@ in
             )
           ];
         };
+        wipDashboards = mkDashboards {
+          inherit pkgs lib;
+          ntfyUrl = "https://ntfy.home.vorburger.ch/alerts";
+          grafitoUrl = "https://logs.home.vorburger.ch";
+        };
+        wipDashboardsDir = pkgs.linkFarm "grafana-wip-dashboards" (
+          lib.mapAttrsToList (name: path: { inherit name path; }) wipDashboards
+        );
+        grafanaWipScript = pkgs.writeText "grafana-wip.py" ''
+          import argparse
+          import json
+          import pathlib
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+
+          def request_json(base_url, path, user, method="GET", payload=None):
+              url = base_url.rstrip("/") + path
+              headers = {
+                  "Accept": "application/json",
+                  "Remote-User": user,
+                  "Remote-Email": f"{user}@home.vorburger.ch",
+                  "Remote-Name": user,
+              }
+              data = None
+              if payload is not None:
+                  data = json.dumps(payload).encode("utf-8")
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      body = resp.read().decode("utf-8", errors="replace").strip()
+                      return resp.status, (json.loads(body) if body else None)
+              except urllib.error.HTTPError as err:
+                  body = err.read().decode("utf-8", errors="replace").strip()
+                  return err.code, body
+
+
+          def ensure_folder(base_url, user, folder_uid, folder_title):
+              status, body = request_json(base_url, f"/api/folders/{urllib.parse.quote(folder_uid)}", user)
+              if status == 200:
+                  return
+              if status != 404:
+                  raise RuntimeError(f"Failed to check folder '{folder_uid}': HTTP {status}: {body}")
+              status, body = request_json(
+                  base_url,
+                  "/api/folders",
+                  user,
+                  method="POST",
+                  payload={"uid": folder_uid, "title": folder_title},
+              )
+              if status not in (200, 201):
+                  raise RuntimeError(f"Failed to create folder '{folder_uid}': HTTP {status}: {body}")
+
+
+          def clean_wip(base_url, user, folder_uid):
+              status, body = request_json(
+                  base_url,
+                  f"/api/search?folderUIDs={urllib.parse.quote(folder_uid)}&type=dash-db",
+                  user,
+              )
+              if status == 200 and isinstance(body, list):
+                  for item in body:
+                      uid = item.get("uid")
+                      if uid:
+                          del_status, del_body = request_json(
+                              base_url,
+                              f"/api/dashboards/uid/{urllib.parse.quote(uid)}",
+                              user,
+                              method="DELETE",
+                          )
+                          if del_status not in (200, 404):
+                              raise RuntimeError(f"Failed to delete '{uid}': HTTP {del_status}: {del_body}")
+                          print(f"Deleted WIP dashboard: {uid}")
+              elif status not in (200, 404):
+                  raise RuntimeError(f"Failed to list dashboards in '{folder_uid}': HTTP {status}: {body}")
+
+              del_status, del_body = request_json(
+                  base_url,
+                  f"/api/folders/{urllib.parse.quote(folder_uid)}",
+                  user,
+                  method="DELETE",
+              )
+              if del_status == 200:
+                  print(f"Deleted WIP folder: {folder_uid}")
+              elif del_status == 404:
+                  print(f"WIP folder '{folder_uid}' not present (nothing to clean).")
+              else:
+                  raise RuntimeError(f"Failed to delete folder '{folder_uid}': HTTP {del_status}: {del_body}")
+
+
+          def push_wip(dash_dir, base_url, public_url, user, folder_uid, folder_title, requested):
+              available = {p.stem: p for p in sorted(dash_dir.glob("*.json"))}
+              if requested:
+                  missing = [uid for uid in requested if uid not in available]
+                  if missing:
+                      raise RuntimeError(
+                          f"Unknown dashboard UID(s): {', '.join(missing)}. "
+                          f"Available: {', '.join(sorted(available))}"
+                      )
+                  selected = requested
+              else:
+                  selected = sorted(available)
+
+              pushed_set = set(selected)
+              ensure_folder(base_url, user, folder_uid, folder_title)
+
+              for uid in selected:
+                  dash = json.loads(available[uid].read_text(encoding="utf-8"))
+                  wip_uid = f"{uid}-wip"
+                  dash["id"] = None
+                  dash["uid"] = wip_uid
+                  dash["title"] = f"[WIP] {dash.get('title', uid)}"
+                  dash["editable"] = True
+                  for link in dash.get("links") or []:
+                      link_url = link.get("url") or ""
+                      if link_url.startswith("/d/"):
+                          target_uid = link_url[3:].split("?", 1)[0].split("/", 1)[0]
+                          if target_uid in pushed_set:
+                              link["url"] = link_url.replace(f"/d/{target_uid}", f"/d/{target_uid}-wip", 1)
+
+                  status, body = request_json(
+                      base_url,
+                      "/api/dashboards/db",
+                      user,
+                      method="POST",
+                      payload={
+                          "dashboard": dash,
+                          "folderUid": folder_uid,
+                          "overwrite": True,
+                          "message": "Pushed via nix run .#grafana-wip",
+                      },
+                  )
+                  if status not in (200, 201):
+                      raise RuntimeError(f"Failed to push '{wip_uid}': HTTP {status}: {body}")
+                  print(f"{public_url.rstrip('/')}/d/{wip_uid}")
+
+
+          def main():
+              parser = argparse.ArgumentParser(
+                  description="Push curated Grafana dashboards as editable [WIP] copies without switching NixOS."
+              )
+              parser.add_argument("uids", nargs="*", help="Dashboard UIDs to push (default: all).")
+              parser.add_argument("--dir", default="${wipDashboardsDir}", help="Directory of dashboard JSON files.")
+              parser.add_argument("--url", default="http://127.0.0.1:3001", help="Grafana local API URL.")
+              parser.add_argument(
+                  "--public-url",
+                  default="https://grafana.home.vorburger.ch",
+                  help="Public Grafana URL used in printed preview links.",
+              )
+              parser.add_argument("--user", default="vorburger", help="Remote-User header for auth.proxy.")
+              parser.add_argument("--folder-uid", default="wip", help="Target Grafana folder UID.")
+              parser.add_argument("--folder-title", default="WIP", help="Target Grafana folder title.")
+              parser.add_argument("--clean", action="store_true", help="Delete all WIP dashboards and the WIP folder.")
+              args = parser.parse_args()
+
+              try:
+                  if args.clean:
+                      clean_wip(args.url, args.user, args.folder_uid)
+                  else:
+                      push_wip(
+                          pathlib.Path(args.dir),
+                          args.url,
+                          args.public_url,
+                          args.user,
+                          args.folder_uid,
+                          args.folder_title,
+                          args.uids,
+                      )
+              except Exception as exc:
+                  print(f"Error: {exc}", file=sys.stderr)
+                  sys.exit(1)
+
+
+          if __name__ == "__main__":
+              main()
+        '';
+        grafanaWip = pkgs.writeShellApplication {
+          name = "grafana-wip";
+          runtimeInputs = [ pkgs.python3 ];
+          text = ''
+            exec python3 ${grafanaWipScript} "$@"
+          '';
+        };
       in
       {
+        packages.grafana-wip = grafanaWip // {
+          meta.mainProgram = "grafana-wip";
+        };
+
+        devshells.default.commands = [
+          {
+            name = "grafana-wip";
+            package = grafanaWip;
+            help = "Push curated Grafana dashboards as [WIP] copies without nh os switch";
+          }
+        ];
+
         checks.prometheus-alerts =
           let
             alerts = mkAlerts { inherit pkgs; };
@@ -856,6 +1082,7 @@ in
                       for idx, expr in enumerate(exprs):
                           rendered = (
                               expr.replace("''${instance:regex}", escaped_host)
+                              .replace("$cve_target_kind", "host")
                               .replace("$__rate_interval", "1m")
                               .replace("$__interval", "1m")
                               .replace("$__range_s", "21600")
@@ -906,6 +1133,7 @@ in
 
               PID=""
               RENDERER_PID=""
+              CVE_API_PID=""
               cleanup() {
                 if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
                   kill "$PID" 2>/dev/null || true
@@ -920,6 +1148,11 @@ in
                   wait "$RENDERER_PID" 2>/dev/null || true
                 fi
                 RENDERER_PID=""
+                if [ -n "$CVE_API_PID" ] && kill -0 "$CVE_API_PID" 2>/dev/null; then
+                  kill "$CVE_API_PID" 2>/dev/null || true
+                  wait "$CVE_API_PID" 2>/dev/null || true
+                fi
+                CVE_API_PID=""
               }
               trap cleanup_all EXIT
 
@@ -934,7 +1167,7 @@ in
 
                 GF_PATHS_DATA="$work_dir/data" \
                 GF_PATHS_LOGS="$work_dir/logs" \
-                GF_PATHS_PLUGINS="$work_dir/plugins" \
+                GF_PATHS_PLUGINS="${testGrafana.settings.paths.plugins}" \
                 GF_PATHS_PROVISIONING="$prov_dir" \
                 GF_DATABASE_PATH="$work_dir/data/grafana.db" \
                 GF_PLUGINS_PREINSTALL_DISABLED=true \
@@ -1007,6 +1240,38 @@ in
                     exit 1
                   fi
 
+                  local inf_type
+                  inf_type="$(echo "$ds_json" | jq -r '.[] | select(.uid == "infinity") | .type')"
+                  echo "Infinity datasource type: $inf_type"
+                  if [ "$inf_type" != "yesoreyeram-infinity-datasource" ]; then
+                    echo "Expected Infinity datasource uid=infinity type=yesoreyeram-infinity-datasource, got: $inf_type" >&2
+                    echo "$ds_json" >&2
+                    exit 1
+                  fi
+
+                  for plugin_id in prometheus alertmanager yesoreyeram-infinity-datasource; do
+                    local plugin_json
+                    plugin_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/plugins/$plugin_id/settings")"
+                    if ! echo "$plugin_json" | jq -e --arg pid "$plugin_id" '.id == $pid' >/dev/null; then
+                      echo "Expected Grafana plugin '$plugin_id' to be registered, got: $plugin_json" >&2
+                      cat "$log_file" >&2
+                      exit 1
+                    fi
+                  done
+
+                  local prom_q_status prom_q_body
+                  prom_q_body="$(mktemp)"
+                  prom_q_status="$(curl -s -o "$prom_q_body" -w '%{http_code}' "''${auth_args[@]}" -H "Content-Type: application/json" \
+                    -d '{"queries":[{"refId":"A","datasource":{"type":"prometheus","uid":"prometheus"},"expr":"up","instant":true}],"from":"now-5m","to":"now"}' \
+                    "http://127.0.0.1:13001/api/ds/query")"
+                  if [ "$prom_q_status" = "404" ] || grep -qiE 'plugin\.notRegistered|plugin not registered' "$prom_q_body"; then
+                    echo "Prometheus plugin is not registered (HTTP $prom_q_status): $(cat "$prom_q_body")" >&2
+                    rm -f "$prom_q_body"
+                    cat "$log_file" >&2
+                    exit 1
+                  fi
+                  rm -f "$prom_q_body"
+
                   local dash_json
                   dash_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/search?type=dash-db")"
                   local dash_count
@@ -1029,7 +1294,7 @@ in
                     local cur_json
                     cur_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/$uid")"
                     if ! echo "$cur_json" | jq -e '
-                      (.dashboard.templating.list | length == 1
+                      (.dashboard.templating.list | length >= 1
                         and .[0].name == "instance"
                         and .[0].label == "Host"
                         and (.[0].definition | contains("last_over_time(node_uname_info[30d])"))
@@ -1336,6 +1601,55 @@ in
                     exit 1
                   fi
 
+                  local cve_json
+                  cve_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/cve")"
+                  if ! echo "$cve_json" | jq -e '
+                    (.dashboard.panels[] | select(.id == 3) | .targets[0].expr | contains("scope=\"userspace\""))
+                    and (.dashboard.panels[] | select(.id == 10) | .targets[0].expr | contains("scope=\"kernel\""))
+                    and (.dashboard.panels[] | select(.id == 9) |
+                      (.targets | length == 7)
+                      and all(.targets[]; (.expr | contains("sum by (target)")) and (.expr | contains("target_kind=~\"$cve_target_kind\""))))
+                    and (.dashboard.panels[] | select(.id == 11) |
+                      .type == "table" and .datasource.uid == "infinity")
+                  ' >/dev/null; then
+                    echo "CVE dashboard failed checks for userspace/kernel split (panels 3/10), target_kind/sum by (target) (panel 9), or Infinity table (panel 11)" >&2
+                    echo "$cve_json" >&2
+                    exit 1
+                  fi
+
+                  echo "=== Testing Grafana Infinity /api/ds/query against cve-report-api ==="
+                  local inf_req inf_resp
+                  inf_req="$(echo "$cve_json" | jq '
+                    (.dashboard.panels[] | select(.id == 11) | .targets[0]) as $t |
+                    {
+                      queries: [
+                        $t + {
+                          url: ($t.url
+                            | gsub("\\$\\{cve_severity:pipe\\}"; "critical|high")
+                            | gsub("\\$\\{cve_scope:pipe\\}"; "userspace")
+                            | gsub("\\$\\{cve_actionability:pipe\\}"; "all")
+                            | gsub("\\$\\{cve_target_kind:percentencode\\}"; "host")
+                            | gsub("\\$\\{cve_search:percentencode\\}"; ""))
+                        }
+                      ],
+                      from: "now-6h",
+                      to: "now"
+                    }
+                  ')"
+                  inf_resp="$(curl -sf "''${auth_args[@]}" -H "Content-Type: application/json" -d "$inf_req" "http://127.0.0.1:13001/api/ds/query")"
+                  if ! echo "$inf_resp" | jq -e '
+                    ((.results.A.error // "") == "")
+                    and ((.results.A.frames | length) >= 1)
+                    and ((.results.A.frames[0].data.values | tostring) | contains("CVE-2026-133557") and contains("unbound") and contains("Unbound DNS test description") and contains("https://nvd.nist.gov/vuln/detail/CVE-2026-133557"))
+                  ' >/dev/null; then
+                    echo "Grafana Infinity /api/ds/query failed or did not return expected fixture CVE data" >&2
+                    echo "Request: $inf_req" >&2
+                    echo "Response: $inf_resp" >&2
+                    cat "$TMPDIR/cve-api.log" >&2 || true
+                    cat "$log_file" >&2 || true
+                    exit 1
+                  fi
+
                   local prom_json
                   prom_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/prometheus")"
                   if ! echo "$prom_json" | jq -e '
@@ -1347,6 +1661,23 @@ in
                   ' >/dev/null; then
                     echo "Prometheus TSDB panel id=11 is missing dashed unfilled capacityLineOverride on refId D" >&2
                     echo "$prom_json" >&2
+                    exit 1
+                  fi
+
+                  echo "=== Testing grafana-wip push & clean ==="
+                  ${lib.getExe grafanaWip} --url http://127.0.0.1:13001 --user testadmin cve
+                  local wip_json
+                  wip_json="$(curl -sf "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/cve-wip")"
+                  if ! echo "$wip_json" | jq -e '.dashboard.title == "[WIP] CVE Security Report"' >/dev/null; then
+                    echo "Unexpected WIP dashboard title after grafana-wip push" >&2
+                    echo "$wip_json" >&2
+                    exit 1
+                  fi
+                  ${lib.getExe grafanaWip} --url http://127.0.0.1:13001 --user testadmin --clean
+                  local wip_status
+                  wip_status="$(curl -s -o /dev/null -w '%{http_code}' "''${auth_args[@]}" "http://127.0.0.1:13001/api/dashboards/uid/cve-wip")"
+                  if [ "$wip_status" != "404" ]; then
+                    echo "Expected cve-wip to return 404 after --clean, got: $wip_status" >&2
                     exit 1
                   fi
                 fi
@@ -1391,6 +1722,78 @@ in
               auth_status="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Auth-Token: $TEST_RENDERER_TOKEN" "http://127.0.0.1:18081/render")"
               if [ "$auth_status" != "400" ]; then
                 echo "Expected /render with valid token and missing url to return 400, got: $auth_status" >&2
+                exit 1
+              fi
+
+              echo "=== Starting test cve-report-api (127.0.0.1:9199) ==="
+              mkdir -p "$TMPDIR/cve-state/runs/2026-12-22"
+              ln -sfn "$TMPDIR/cve-state/runs/2026-12-22" "$TMPDIR/cve-state/latest"
+              cat > "$TMPDIR/cve-state/runs/2026-12-22/findings.json" <<'EOF'
+              {
+                "generated_at": "2026-12-22T04:00:00Z",
+                "affected_targets": { "titan": {} },
+                "findings": [
+                  {
+                    "group": "union-nixpkgs-stable",
+                    "vuln_id": "CVE-2026-133557",
+                    "package": "unbound",
+                    "version": "1.26.2",
+                    "severity": "critical",
+                    "severity_raw": "9.3",
+                    "actionability": "unfixed_upstream",
+                    "whitelisted": false,
+                    "affected_targets": ["titan"],
+                    "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-133557"
+                  }
+                ]
+              }
+              EOF
+              cat > "$TMPDIR/cve-state/runs/2026-12-22/vulns.sarif" <<'EOF'
+              {
+                "version": "2.1.0",
+                "runs": [
+                  {
+                    "tool": {
+                      "driver": {
+                        "rules": [
+                          {
+                            "id": "CVE-2026-133557",
+                            "shortDescription": { "text": "CVE-2026-133557" },
+                            "fullDescription": { "text": "Unbound DNS test description" },
+                            "helpUri": "https://nvd.nist.gov/vuln/detail/CVE-2026-133557"
+                          }
+                        ]
+                      }
+                    },
+                    "results": [
+                      {
+                        "ruleId": "CVE-2026-133557",
+                        "message": { "text": "CVE-2026-133557 affects unbound 1.26.2. Detected by: grype. Fixed versions reported by scanners: 1.26.3." },
+                        "properties": { "package": "unbound", "sources": ["grype"] }
+                      }
+                    ]
+                  }
+                ]
+              }
+              EOF
+              python3 ${./_cve-report-api.py} --state-dir "$TMPDIR/cve-state" --host 127.0.0.1 --port 9199 >"$TMPDIR/cve-api.log" 2>&1 &
+              CVE_API_PID=$!
+              cve_api_ready=0
+              for _ in $(seq 1 30); do
+                if ! kill -0 "$CVE_API_PID" 2>/dev/null; then
+                  echo "cve-report-api exited prematurely!" >&2
+                  cat "$TMPDIR/cve-api.log" >&2
+                  exit 1
+                fi
+                if curl -sf http://127.0.0.1:9199/healthz >/dev/null 2>&1; then
+                  cve_api_ready=1
+                  break
+                fi
+                sleep 0.2
+              done
+              if [ "$cve_api_ready" -ne 1 ]; then
+                echo "Timed out waiting for cve-report-api /healthz!" >&2
+                cat "$TMPDIR/cve-api.log" >&2
                 exit 1
               fi
 
