@@ -1,4 +1,8 @@
-{ self, lib, ... }:
+{
+  self,
+  lib,
+  ...
+}:
 let
   inherit (import ../../lib/mk-service.nix) mkService;
   network = import ../../lib/network.nix;
@@ -8,7 +12,11 @@ in
     name = "metrics-exporter";
     description = "Prometheus node, SMART, process, systemd, cAdvisor, ZFS, and WireGuard metrics exporters";
     extraOptions =
-      { config, lib, ... }:
+      {
+        config,
+        lib,
+        ...
+      }:
       {
         exposeOverWireguard = lib.mkOption {
           type = lib.types.bool;
@@ -37,7 +45,7 @@ in
         enableDrm = lib.mkOption {
           type = lib.types.bool;
           default = false;
-          description = "Enable node_exporter drm collector for AMD GPU busy % and VRAM metrics.";
+          description = "Enable node_exporter drm collector and prometheus-amdgpu-extra textfile collector for AMD GPU busy %, VRAM, GTT, memory/VCN busy %, and ROCm/KFD process/queue metrics.";
         };
         enableProcess = lib.mkOption {
           type = lib.types.bool;
@@ -186,6 +194,13 @@ in
               group = "prometheus-textfile";
               description = "Prometheus ZFS zpool status textfile collector";
             };
+          }
+          // lib.optionalAttrs selfCfg.enableDrm {
+            amdgpu-extra = {
+              isSystemUser = true;
+              group = "prometheus-textfile";
+              description = "Prometheus AMDGPU and ROCm/KFD sysfs textfile collector";
+            };
           };
 
         # Reading /proc/<pid>/io across all services requires CAP_DAC_READ_SEARCH and CAP_SYS_PTRACE.
@@ -271,6 +286,31 @@ in
               ];
             };
           };
+
+          prometheus-amdgpu-extra = lib.mkIf selfCfg.enableDrm {
+            description = "Export AMDGPU engine busy and ROCm/KFD metrics to Prometheus textfile collector";
+            wantedBy = [ "multi-user.target" ];
+            after = [ "systemd-tmpfiles-setup.service" ];
+            serviceConfig = {
+              Type = "simple";
+              User = "amdgpu-extra";
+              Group = "prometheus-textfile";
+              ExecStart = "${lib.getExe pkgs.python3} ${./_amdgpu-extra.py} --output ${selfCfg.textfileDir}/amdgpu-extra.prom --interval 15";
+              Restart = "always";
+              RestartSec = "5s";
+              UMask = "0022";
+              NoNewPrivileges = true;
+              ProtectSystem = "strict";
+              ProtectHome = true;
+              PrivateTmp = true;
+              PrivateDevices = true;
+              ProtectKernelTunables = true;
+              ProtectKernelModules = true;
+              ProtectControlGroups = true;
+              ReadWritePaths = [ selfCfg.textfileDir ];
+              RestrictAddressFamilies = "none";
+            };
+          };
         };
 
         systemd.tmpfiles.rules = [
@@ -281,7 +321,11 @@ in
   };
 
   perSystem =
-    { pkgs, system, ... }:
+    {
+      pkgs,
+      system,
+      ...
+    }:
     lib.optionalAttrs (system == "x86_64-linux") {
       checks.systemd-unit-health =
         pkgs.runCommand "systemd-unit-health-check"
@@ -927,6 +971,135 @@ in
                 raise SystemExit(1)
             EOF
             echo "OK: zfs-status py_compile and unit tests passed" > $out
+          '';
+
+      checks.amdgpu-extra =
+        pkgs.runCommand "amdgpu-extra-check"
+          {
+            nativeBuildInputs = [ pkgs.python3 ];
+          }
+          ''
+            set -euo pipefail
+            python3 -m py_compile ${./_amdgpu-extra.py}
+            python3 - <<'EOF'
+            import importlib.util
+            import stat
+            import tempfile
+            import unittest
+            from pathlib import Path
+
+            spec = importlib.util.spec_from_file_location(
+                "amdgpu_extra",
+                "${./_amdgpu-extra.py}",
+            )
+            mod = importlib.util.module_from_spec(spec)
+            assert spec.loader is not None
+            spec.loader.exec_module(mod)
+
+
+            class TestAmdgpuExtra(unittest.TestCase):
+                def test_collect_drm_filters_non_card_dirs_and_missing_files(self):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        drm = Path(tmp) / "drm"
+                        (drm / "card0" / "device").mkdir(parents=True)
+                        (drm / "card0" / "device" / "mem_busy_percent").write_text("12\n")
+                        (drm / "card0" / "device" / "vcn_busy_percent").write_text("34\n")
+                        (drm / "card1" / "device").mkdir(parents=True)
+                        (drm / "card1" / "device" / "mem_busy_percent").write_text("3\n")
+                        (drm / "card2" / "device").mkdir(parents=True)
+                        (drm / "card1-DP-1" / "device").mkdir(parents=True)
+                        (drm / "card1-DP-1" / "device" / "mem_busy_percent").write_text("99\n")
+                        (drm / "renderD128" / "device").mkdir(parents=True)
+                        (drm / "renderD128" / "device" / "mem_busy_percent").write_text("88\n")
+
+                        cards = mod.collect_drm_metrics(drm)
+                        self.assertEqual(
+                            cards,
+                            [
+                                {"card": "card0", "mem_busy_percent": 12, "vcn_busy_percent": 34},
+                                {"card": "card1", "mem_busy_percent": 3, "vcn_busy_percent": None},
+                            ],
+                        )
+
+                def test_collect_kfd_sums_vram_and_counts_procs_and_queues(self):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        kfd = Path(tmp) / "proc"
+                        p1 = kfd / "1113684"
+                        (p1 / "queues" / "0").mkdir(parents=True)
+                        (p1 / "queues" / "1").mkdir(parents=True)
+                        (p1 / "vram_19872").write_text("3034378240\n")
+                        (p1 / "vram_20000").write_text("1000\n")
+
+                        p2 = kfd / "1546369"
+                        (p2 / "queues" / "0").mkdir(parents=True)
+                        (p2 / "vram_19872").write_text("9517666304\n")
+                        (p2 / "vram_bad").write_text("not-an-int\n")
+
+                        (kfd / "not_a_pid" / "queues" / "0").mkdir(parents=True)
+                        (kfd / "not_a_pid" / "vram_1").write_text("999\n")
+
+                        stats = mod.collect_kfd_metrics(kfd)
+                        self.assertEqual(
+                            stats,
+                            {
+                                "vram_used_bytes": 3034378240 + 1000 + 9517666304,
+                                "processes": 2,
+                                "queues": 3,
+                            },
+                        )
+
+                def test_missing_and_empty_kfd_emit_zeros(self):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        missing = Path(tmp) / "does-not-exist"
+                        self.assertEqual(
+                            mod.collect_kfd_metrics(missing),
+                            {"vram_used_bytes": 0, "processes": 0, "queues": 0},
+                        )
+
+                        empty = Path(tmp) / "empty"
+                        empty.mkdir()
+                        self.assertEqual(
+                            mod.collect_kfd_metrics(empty),
+                            {"vram_used_bytes": 0, "processes": 0, "queues": 0},
+                        )
+
+                        out = mod.format_prometheus_metrics([], mod.collect_kfd_metrics(missing), 1700000000)
+                        self.assertIn("amdgpu_kfd_vram_used_bytes 0", out)
+                        self.assertIn("amdgpu_kfd_processes 0", out)
+                        self.assertIn("amdgpu_kfd_queues 0", out)
+                        self.assertIn("amdgpu_extra_last_scrape_timestamp_seconds 1700000000", out)
+
+                def test_run_once_atomic_write_and_mode(self):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        root = Path(tmp)
+                        drm = root / "drm"
+                        (drm / "card1" / "device").mkdir(parents=True)
+                        (drm / "card1" / "device" / "mem_busy_percent").write_text("5\n")
+                        (drm / "card1" / "device" / "vcn_busy_percent").write_text("0\n")
+                        kfd = root / "kfd"
+                        (kfd / "1234" / "queues" / "0").mkdir(parents=True)
+                        (kfd / "1234" / "vram_1").write_text("4096\n")
+                        out_path = root / "textfile" / "amdgpu-extra.prom"
+
+                        mod.run_once(drm, kfd, out_path)
+                        self.assertTrue(out_path.exists())
+                        mode = stat.S_IMODE(out_path.stat().st_mode)
+                        self.assertEqual(mode, 0o644)
+                        text = out_path.read_text(encoding="utf-8")
+                        self.assertIn('amdgpu_memory_busy_percent{card="card1"} 5', text)
+                        self.assertIn('amdgpu_vcn_busy_percent{card="card1"} 0', text)
+                        self.assertIn("amdgpu_kfd_vram_used_bytes 4096", text)
+                        self.assertIn("amdgpu_kfd_processes 1", text)
+                        self.assertIn("amdgpu_kfd_queues 1", text)
+                        self.assertFalse((out_path.parent / f".{out_path.name}.tmp").exists())
+
+
+            suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestAmdgpuExtra)
+            result = unittest.TextTestRunner(verbosity=2).run(suite)
+            if not result.wasSuccessful():
+                raise SystemExit(1)
+            EOF
+            echo "OK: amdgpu-extra py_compile and unit tests passed" > $out
           '';
 
       checks.metrics-exporter-wireguard =

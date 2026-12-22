@@ -140,6 +140,10 @@ mkHost {
         services.ollama-extra = {
           enable = true;
           package = unstable-pkgs.ollama-rocm;
+          environmentVariables = {
+            # Work around RDNA 3 (gfx1102) ROCm/MES idle 100% gpu_busy_percent bug (ROCm/amdgpu#153)
+            GPU_MAX_HW_QUEUES = "1";
+          };
         };
         environment.systemPackages = with unstable-pkgs; [
           nvtop

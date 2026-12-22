@@ -1,7 +1,4 @@
-{
-  lib,
-  ...
-}:
+{ lib, ... }:
 let
   inherit (import ../../lib/mk-service.nix) mkService;
 in
@@ -40,9 +37,14 @@ in
         default = 512;
         description = "Maximum request queue length (OLLAMA_MAX_QUEUE).";
       };
+      maxLoadedModels = lib.mkOption {
+        type = lib.types.int;
+        default = 1;
+        description = "Maximum number of models kept loaded concurrently (OLLAMA_MAX_LOADED_MODELS).";
+      };
       keepAlive = lib.mkOption {
         type = lib.types.str;
-        default = "24h";
+        default = "7m";
         description = "How long models stay in memory after a request (OLLAMA_KEEP_ALIVE).";
       };
       environmentVariables = lib.mkOption {
@@ -52,7 +54,11 @@ in
       };
     };
     content =
-      { cfg, pkgs, ... }:
+      {
+        cfg,
+        pkgs,
+        ...
+      }:
       {
         services.ollama = {
           enable = true;
@@ -63,6 +69,7 @@ in
             OLLAMA_FLASH_ATTENTION = if cfg.flashAttention then "1" else "0";
             OLLAMA_NUM_PARALLEL = toString cfg.numParallel;
             OLLAMA_MAX_QUEUE = toString cfg.maxQueue;
+            OLLAMA_MAX_LOADED_MODELS = toString cfg.maxLoadedModels;
             OLLAMA_KEEP_ALIVE = cfg.keepAlive;
           }
           // cfg.environmentVariables;

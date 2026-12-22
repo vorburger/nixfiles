@@ -2483,6 +2483,7 @@ in
       (mkTimeseries {
         id = 6;
         title = "GPU Busy %";
+        description = "GFX/Compute engine busy % (node_exporter) alongside Memory Controller and VCN video engine busy % (amdgpu-extra). Sustained high GPU Busy % with near-zero Memory and VCN Busy % indicates an idle-stuck ROCm/MES hardware queue rather than real compute or video transcoding.";
         x = 0;
         y = 10;
         w = 12;
@@ -2493,14 +2494,26 @@ in
         fillOpacity = 25;
         targets = [
           (mkTarget {
+            refId = "A";
             expr = "node_drm_gpu_busy_percent{${hostSel}}";
-            legendFormat = "{{card}}";
+            legendFormat = "{{card}} GPU";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "amdgpu_memory_busy_percent{${hostSel}}";
+            legendFormat = "{{card}} Memory";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = "amdgpu_vcn_busy_percent{${hostSel}}";
+            legendFormat = "{{card}} VCN (Video)";
           })
         ];
       })
       (mkTimeseries {
         id = 7;
-        title = "GPU VRAM Usage";
+        title = "GPU VRAM & GTT Usage";
+        description = "Dedicated VRAM used vs. total capacity (dashed reference line), ROCm/KFD compute VRAM subset (e.g. Ollama), and GTT (host RAM mapped into the GPU when VRAM overflows).";
         x = 12;
         y = 10;
         w = 12;
@@ -2513,12 +2526,22 @@ in
           (mkTarget {
             refId = "A";
             expr = "node_drm_memory_vram_used_bytes{${hostSel}}";
-            legendFormat = "{{card}} Used";
+            legendFormat = "{{card}} VRAM Used";
           })
           (mkTarget {
             refId = "B";
             expr = "node_drm_memory_vram_size_bytes{${hostSel}}";
-            legendFormat = "{{card}} Total";
+            legendFormat = "{{card}} VRAM Total";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = "amdgpu_kfd_vram_used_bytes{${hostSel}}";
+            legendFormat = "ROCm/KFD VRAM";
+          })
+          (mkTarget {
+            refId = "D";
+            expr = "node_drm_memory_gtt_used_bytes{${hostSel}}";
+            legendFormat = "{{card}} GTT Used (Host RAM)";
           })
         ];
       })
@@ -2584,6 +2607,31 @@ in
           (mkTarget {
             expr = ''node_hwmon_in_volts{${hostSel}} * on(instance,chip) group_left(chip_name) node_hwmon_chip_names{${hostSel},chip_name="amdgpu"} * on(instance,chip,sensor) group_left(label) node_hwmon_sensor_label{${hostSel}}'';
             legendFormat = "{{label}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 12;
+        title = "ROCm / KFD Compute Processes & Hardware Queues";
+        description = "Active ROCm/KFD processes (e.g. Ollama llama-server runners) and their open hardware queues under /sys/class/kfd/kfd/proc/. Multiple concurrent processes or excessive hardware queues can trigger RDNA 3 MES idle-busy hangs.";
+        x = 0;
+        y = 25;
+        w = 24;
+        h = 6;
+        unit = "short";
+        min = 0;
+        decimals = 0;
+        fillOpacity = 15;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "amdgpu_kfd_processes{${hostSel}}";
+            legendFormat = "KFD Processes";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "amdgpu_kfd_queues{${hostSel}}";
+            legendFormat = "KFD HW Queues";
           })
         ];
       })

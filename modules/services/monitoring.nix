@@ -95,8 +95,7 @@ in
       remoteHosts = lib.mkOption {
         type = lib.types.attrsOf (
           lib.types.submodule (
-            { name, ... }:
-            {
+            { name, ... }: {
               options = {
                 address = lib.mkOption {
                   type = lib.types.str;
@@ -599,7 +598,11 @@ in
   };
 
   perSystem =
-    { pkgs, system, ... }:
+    {
+      pkgs,
+      system,
+      ...
+    }:
     lib.optionalAttrs (system == "x86_64-linux") (
       let
         monitoringTestSystem = inputs.nixpkgs.lib.nixosSystem {
@@ -612,32 +615,29 @@ in
             self.nixosModules.grafito
             self.nixosModules.ntfy
             self.nixosModules.tinyauth-extra
-            (
-              { lib, ... }:
-              {
-                options.services = {
-                  caddy-extra.enable = lib.mkEnableOption "caddy-extra (test stub)";
-                  zfs-extra.enable = lib.mkEnableOption "zfs-extra (test stub)";
-                  wireguard.enable = lib.mkEnableOption "wireguard (test stub)";
-                  cve-report.enable = lib.mkEnableOption "cve-report (test stub)";
-                };
-                config = {
-                  system.stateVersion = "26.05";
-                  services = {
-                    locale-ch.enable = true;
-                    metrics-exporter.enable = true;
-                    monitoring = {
-                      enable = true;
-                      remoteHosts.ixo.ephemeral = true;
-                    };
-                    ntfy.enable = true;
-                    grafito.enable = true;
-                    caddy-extra.enable = true;
-                    tinyauth-extra.enable = true;
+            ({ lib, ... }: {
+              options.services = {
+                caddy-extra.enable = lib.mkEnableOption "caddy-extra (test stub)";
+                zfs-extra.enable = lib.mkEnableOption "zfs-extra (test stub)";
+                wireguard.enable = lib.mkEnableOption "wireguard (test stub)";
+                cve-report.enable = lib.mkEnableOption "cve-report (test stub)";
+              };
+              config = {
+                system.stateVersion = "26.05";
+                services = {
+                  locale-ch.enable = true;
+                  metrics-exporter.enable = true;
+                  monitoring = {
+                    enable = true;
+                    remoteHosts.ixo.ephemeral = true;
                   };
+                  ntfy.enable = true;
+                  grafito.enable = true;
+                  caddy-extra.enable = true;
+                  tinyauth-extra.enable = true;
                 };
-              }
-            )
+              };
+            })
           ];
         };
         wipDashboards = mkDashboards {
@@ -1541,17 +1541,28 @@ in
                       and (.[0].legendFormat == "Package")
                       and (.[1].legendFormat == "Core Avg")))
                     and (.dashboard.panels[] | select(.id == 4) | .targets[] | select(.refId == "B") | .expr | contains("instance=~`''${instance:regex}:.*`"))
-                    and (.dashboard.panels[] | select(.id == 7) | .fieldConfig.overrides |
-                      any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
-                        and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
-                        and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
-                        and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash")))
+                    and (.dashboard.panels[] | select(.id == 6) |
+                      ((.description // "") | length > 0)
+                      and (.targets | any(.[]; .expr | contains("amdgpu_memory_busy_percent")))
+                      and (.targets | any(.[]; .expr | contains("amdgpu_vcn_busy_percent"))))
+                    and (.dashboard.panels[] | select(.id == 7) |
+                      (.targets | any(.[]; .expr | contains("amdgpu_kfd_vram_used_bytes")))
+                      and (.targets | any(.[]; .expr | contains("node_drm_memory_gtt_used_bytes")))
+                      and (.fieldConfig.overrides |
+                        any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "B"
+                          and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
+                          and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
+                          and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash"))))
                     and (.dashboard.panels[] | select(.id == 9) | (.description // "") | length > 0)
                     and (.dashboard.panels[] | select(.id == 10) | .targets[0].expr |
                       (contains("node_hwmon_freq_freq_mhz") and (contains("node_hwmon_sensor_label") | not)))
+                    and (.dashboard.panels[] | select(.id == 12) |
+                      .type == "timeseries"
+                      and (.targets | any(.[]; .expr | contains("amdgpu_kfd_processes")))
+                      and (.targets | any(.[]; .expr | contains("amdgpu_kfd_queues"))))
                     and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~`''${instance:regex}:.*`")))
                   ' >/dev/null; then
-                    echo "Hardware dashboard failed checks for CPU Temps, VRAM capacity line, Fan description, GPU Clocks query, or multi-host instance filter" >&2
+                    echo "Hardware dashboard failed checks for CPU Temps, GPU/Mem/VCN Busy %, VRAM/KFD/GTT capacity line, Fan description, GPU Clocks query, KFD Processes/Queues panel 12, or multi-host instance filter" >&2
                     echo "$hardware_json" >&2
                     exit 1
                   fi
