@@ -1,6 +1,7 @@
 let
   inherit (import ../../lib/mk-service.nix) mkService;
 in
+{ self, lib, ... }:
 {
   flake.nixosModules.zfs-extra =
     { ... }:
@@ -20,7 +21,28 @@ in
               boot.supportedFilesystems = [ "zfs" ];
               boot.initrd.supportedFilesystems = [ "zfs" ];
               boot.zfs.requestEncryptionCredentials = true;
+              # Declare a static system user/group for `sanoid` (which upstream's
+              # `DynamicUser = true` reuses per systemd.exec(5) while keeping all
+              # DynamicUser sandboxing intact). Otherwise, when `resolvconf` restarts
+              # `nscd.service` (`nsncd`) on resume from suspend, glibc inside `polkitd`
+              # can hit the missing socket, set `__nss_not_use_nscd_passwd`, and bypass
+              # `nsncd` for `NSS_NSCD_RETRY` lookups — causing `polkitd` to fall back to
+              # `/etc/passwd` where a purely dynamic `sanoid` user does not exist, so
+              # the `inhibit-block-sleep` rule fails to match.
+              users.users.sanoid = {
+                isSystemUser = true;
+                group = "sanoid";
+                description = "Sanoid ZFS snapshot service user";
+              };
+              users.groups.sanoid = { };
+
               systemd.services = {
+                # Ensure polkit.service is active before sanoid.service tries to acquire
+                # its sleep inhibitor (e.g., if polkitd restarts during activation).
+                sanoid = {
+                  requires = [ "polkit.service" ];
+                  after = [ "polkit.service" ];
+                };
                 zfs-import-cache.serviceConfig.TimeoutStartSec = "90s";
                 zfs-import-scan.serviceConfig.TimeoutStartSec = "90s";
               }
@@ -62,8 +84,10 @@ in
                 # Solution: Wrap `sanoid` via `services.sanoid.package` with `systemd-inhibit`
                 # so upstream NixOS's `ExecStart` (including `--configdir` and `extraArgs`,
                 # which differ between nixpkgs-stable and nixpkgs-unstable) stays intact.
-                # Paired with the `security.polkit.extraConfig` rule above allowing the
-                # unprivileged DynamicUser `sanoid` to acquire `inhibit-block-sleep`.
+                # Paired with the static `sanoid` system user/group, the `polkit.service`
+                # ordering, and the `security.polkit.extraConfig` rule above allowing the
+                # unprivileged `sanoid` user to acquire `inhibit-block-sleep` even across
+                # `nscd.service` (`nsncd`) restarts on suspend/resume.
                 package = pkgs.writeShellScriptBin "sanoid" ''
                   exec ${pkgs.systemd}/bin/systemd-inhibit \
                     --what=sleep \
@@ -121,5 +145,33 @@ in
       # "boot.zfs.forceImportRoot is not set, which default to true and may cause boot failure"
       # from triggering when this module is imported but not explicitly activated.
       boot.zfs.forceImportRoot = false;
+    };
+
+  perSystem =
+    { pkgs, system, ... }:
+    lib.optionalAttrs (system == "x86_64-linux") {
+      checks.zfs-extra-sanoid-polkit =
+        let
+          titanCfg = self.nixosConfigurations.titan.config;
+          sanoidUser = titanCfg.users.users.sanoid;
+          sanoidSvc = titanCfg.systemd.services.sanoid;
+          hasSanoidGroup = builtins.hasAttr "sanoid" titanCfg.users.groups;
+          hasPolkitRequires = builtins.elem "polkit.service" sanoidSvc.requires;
+          hasPolkitAfter = builtins.elem "polkit.service" sanoidSvc.after;
+          assertTrue =
+            cond: msg: if cond then "" else "echo ${lib.escapeShellArg "FAIL: ${msg}"} >&2; exit 1";
+        in
+        pkgs.runCommand "zfs-extra-sanoid-polkit-check" { } ''
+          set -euo pipefail
+          ${assertTrue (sanoidUser.isSystemUser == true) "users.users.sanoid.isSystemUser must be true"}
+          ${assertTrue (sanoidUser.group == "sanoid") "users.users.sanoid.group must be \"sanoid\""}
+          ${assertTrue hasSanoidGroup "users.groups.sanoid must exist"}
+          ${assertTrue (
+            sanoidSvc.serviceConfig.DynamicUser == true
+          ) "systemd.services.sanoid.serviceConfig.DynamicUser must remain true"}
+          ${assertTrue hasPolkitRequires "systemd.services.sanoid.requires must contain polkit.service"}
+          ${assertTrue hasPolkitAfter "systemd.services.sanoid.after must contain polkit.service"}
+          echo "OK: zfs-extra sanoid static user and polkit ordering check passed" >"$out"
+        '';
     };
 }

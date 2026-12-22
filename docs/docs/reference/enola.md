@@ -36,6 +36,7 @@ The `services.enola` module configures a systemd service to run an [Enola](https
 5. **Automated Scheduled Builder (`services.enola.builder.enable`)**:
    - When enabled, systemd timer `enola-builder.timer` runs periodically (`OnCalendar = "hourly"` by default).
    - Executes `enola-builder.service`, which fetches `enola2` and `enola2ui` (including tags) and resets local checkouts to `origin/main` (discarding local build artifacts while preserving gitignored caches) only when needed, and exports `API_URL`, `VITE_AUTH_MODE` (`proxy` when `authMode = "proxy-headers"`), and `VITE_AUTH_LOGOUT_URL`.
+   - Retries transient `git clone` and `git fetch` failures with backoff (up to 6 attempts over ~60s) so persistent timer catch-up runs fired immediately after waking from suspend succeed once NIC link, DHCP, and DNS come back up.
    - Tracks the last successfully deployed git revision (`HEAD` and `git describe --tags --always`) and UI build-time config (`API_URL`, `VITE_AUTH_MODE`, `VITE_AUTH_LOGOUT_URL`) in `/var/lib/enola-builder/.deploy-state/` (`backend.state` and `ui.state`):
      - When neither repository nor UI build-time config has changed and both deployed artifacts (`/var/lib/enola/server/enola.jar` and `/var/lib/enola/ui/index.html`) exist, it skips `./scripts/deploy` and does not restart `enola.service`.
      - When only `enola2` has changed, it invokes `UI_DIR=/dev/null ./scripts/deploy` to rebuild and deploy only the backend JAR and restart `enola.service`, skipping the `enola2ui` build.

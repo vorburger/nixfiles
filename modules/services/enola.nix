@@ -38,6 +38,36 @@ let
       fi
     fi
   '';
+  gitRetrySnippet = ''
+    GIT_NETWORK_MAX_ATTEMPTS="''${ENOLA_GIT_MAX_ATTEMPTS:-6}"
+    GIT_NETWORK_RETRY_DELAY="''${ENOLA_GIT_RETRY_DELAY:-5}"
+
+    run_git_with_retry() {
+      local attempt=1
+      local delay="$GIT_NETWORK_RETRY_DELAY"
+      local rc=0
+      while true; do
+        if "$@"; then
+          return 0
+        else
+          rc=$?
+        fi
+        if [ "$attempt" -ge "$GIT_NETWORK_MAX_ATTEMPTS" ]; then
+          return "$rc"
+        fi
+        echo "enola-builder: '$*' failed (exit $rc, attempt $attempt/$GIT_NETWORK_MAX_ATTEMPTS); retrying in ''${delay}s..." >&2
+        sleep "$delay"
+        attempt=$((attempt + 1))
+        if [ "$delay" -gt 0 ] && [ "$delay" -lt 15 ]; then
+          delay=$((delay + 5))
+        fi
+      done
+    }
+
+    clone_repo_once() {
+      rm -rf "$2" && git clone "$1" "$2"
+    }
+  '';
 in
 { self, lib, ... }: {
   flake.secretRules =
@@ -196,6 +226,8 @@ in
             mkdir -p "$WORK_DIR" "$STATE_DIR"
             cd "$WORK_DIR"
 
+            ${gitRetrySnippet}
+
             sync_repo() {
               local dir="$1"
               local url="$2"
@@ -205,12 +237,11 @@ in
               local status_output
 
               if [ ! -d "$dir/.git" ]; then
-                rm -rf "$dir"
-                git clone "$url" "$dir"
+                run_git_with_retry clone_repo_once "$url" "$dir"
               fi
               cd "$dir" || return 1
               find .git -name '*.lock' -delete
-              git fetch --prune --prune-tags --tags --force origin
+              run_git_with_retry git fetch --prune --prune-tags --tags --force origin
 
               current_branch="$(git symbolic-ref --short -q HEAD || true)"
               current_head="$(git rev-parse HEAD)"
@@ -481,6 +512,69 @@ in
             test ${lib.escapeShellArg self.nixosConfigurations.titan.config.systemd.services.enola.environment.OLLAMA_HOST} = "http://127.0.0.1:11434"
 
             echo "OK: enola-builder git auth cleanup and in-memory rotation check passed" >"$out"
+          '';
+
+      checks.enola-builder-git-retry =
+        let
+          testRunner = pkgs.writeShellScript "enola-builder-git-retry-test-runner" ''
+            set -euo pipefail
+            ${gitRetrySnippet}
+            run_git_with_retry "$@"
+          '';
+          flakyScript = pkgs.writeShellScript "enola-builder-flaky-test" ''
+            set -euo pipefail
+            count="$(cat "$COUNT_FILE" 2>/dev/null || echo 0)"
+            count=$((count + 1))
+            printf '%s\n' "$count" >"$COUNT_FILE"
+            if [ "$count" -lt 3 ]; then
+              exit 128
+            fi
+            exit 0
+          '';
+          alwaysFailScript = pkgs.writeShellScript "enola-builder-always-fail-test" ''
+            set -euo pipefail
+            count="$(cat "$COUNT_FILE" 2>/dev/null || echo 0)"
+            count=$((count + 1))
+            printf '%s\n' "$count" >"$COUNT_FILE"
+            exit 128
+          '';
+        in
+        pkgs.runCommand "enola-builder-git-retry-check"
+          {
+            nativeBuildInputs = [
+              pkgs.bash
+              pkgs.coreutils
+            ];
+          }
+          ''
+            set -euo pipefail
+
+            COUNT_FILE="$TMPDIR/count"
+
+            : >"$COUNT_FILE"
+            ENOLA_GIT_MAX_ATTEMPTS=3 ENOLA_GIT_RETRY_DELAY=0 COUNT_FILE="$COUNT_FILE" \
+              ${testRunner} ${flakyScript}
+            if [ "$(cat "$COUNT_FILE")" != "3" ]; then
+              echo "FAIL: expected flaky command to run 3 times, got '$(cat "$COUNT_FILE")'" >&2
+              exit 1
+            fi
+
+            : >"$COUNT_FILE"
+            set +e
+            ENOLA_GIT_MAX_ATTEMPTS=3 ENOLA_GIT_RETRY_DELAY=0 COUNT_FILE="$COUNT_FILE" \
+              ${testRunner} ${alwaysFailScript}
+            rc=$?
+            set -e
+            if [ "$rc" -ne 128 ]; then
+              echo "FAIL: expected exit code 128, got $rc" >&2
+              exit 1
+            fi
+            if [ "$(cat "$COUNT_FILE")" != "3" ]; then
+              echo "FAIL: expected failing command to run 3 times, got '$(cat "$COUNT_FILE")'" >&2
+              exit 1
+            fi
+
+            echo "OK: enola-builder git retry check passed" >"$out"
           '';
     };
 }
