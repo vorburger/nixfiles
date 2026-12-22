@@ -1,5 +1,7 @@
 # Services Backup Reference
 
+**TL;DR**: `services.backup` handles **local, app-aware hot backups** from `/var/lib/<service>` to `/bardioc/services/<service>` (`sqlite3 .backup`, Prometheus TSDB snapshot API, `rsync`). It is technically independent of [backup-offsite.md](backup-offsite.md) (`services.backup-offsite`), which handles encrypted, deduplicated offsite backups to Google Drive via Restic and Rclone.
+
 The `services.backup` module provides a declarative and reusable way to configure live backups for stateful applications (such as Jellyfin) on NixOS, safely handling SQLite databases and other files.
 
 ## How it Works
@@ -11,8 +13,6 @@ When a backup job is defined, the module dynamically creates:
    - Or, when `prometheusSnapshotUrl` is set (mutually exclusive with `sqliteDbs`), triggers a consistent Prometheus TSDB snapshot via `POST /api/v1/admin/tsdb/snapshot`, syncs it to `<destDir>/files/`, and removes the temporary snapshot on exit.
 2. **A systemd timer (`backup-<name>.timer`)**: Schedules the job to run daily (by default) or on a custom schedule.
 3. **Automatic ZFS Mounts**: If `zfs.enable` is `true` and a `zfs.pool` is defined, the module automatically generates a legacy NixOS `fileSystems` mount configuration for any job directory starting with `/${pool}/`.
-
----
 
 ## Setting up a New Job (e.g. Jellyfin)
 
@@ -49,8 +49,6 @@ services.backup = {
 };
 ```
 
----
-
 ## Testing & Troubleshooting
 
 ### Trigger a manual backup
@@ -79,3 +77,7 @@ ls -la /bardioc/services/jellyfin/files
 ## Prometheus TSDB Backups
 
 For live Prometheus TSDB hot backups using `prometheusSnapshotUrl` (including dataset creation, `daily-only` Sanoid retention, and restore steps), see [monitoring.md](monitoring.md#backups).
+
+## Offsite Backups
+
+For encrypted, deduplicated offsite backups to Google Drive using Restic and Rclone (`services.backup-offsite`), see [backup-offsite.md](backup-offsite.md). It is independent of `services.backup` and supports both ZFS datasets and plain directories such as `$HOME`.

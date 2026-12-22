@@ -393,7 +393,7 @@ TODO syncoid
 
 ### Google Drive
 
-TODO How to backup to Google Drive? https://github.com/someone1/zfsbackup-go,
+Offsite ZFS backups to Google Drive are managed declaratively via `services.backup-offsite` (`modules/services/backup-offsite.nix`) using **Restic** over **Rclone** (`drive.file` scope) reading from ephemeral read-only ZFS snapshots. See [backup-offsite.md](backup-offsite.md) for setup, monitoring, and restore instructions.
 
 ## Monitoring
 

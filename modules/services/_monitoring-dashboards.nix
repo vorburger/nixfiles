@@ -2035,6 +2035,99 @@ in
           (fieldOverride "Restarts" [ (prop "unit" "short") ])
         ];
       })
+      (mkRow {
+        id = 20;
+        title = "Systemd Timers";
+        y = 59;
+      })
+      (mkTable {
+        id = 21;
+        title = "Scheduled Timers Overview";
+        x = 0;
+        y = 60;
+        w = 24;
+        h = 10;
+        noValue = "No timers reported";
+        sortBy = [
+          {
+            displayName = "Next Run";
+            desc = false;
+          }
+        ];
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "max by (timer, unit) (systemd_timer_unit_healthy{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "max by (timer, unit) (systemd_timer_last_trigger_timestamp_seconds{${hostSel}} > 0) * 1000";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = "max by (timer, unit) (systemd_timer_next_elapse_timestamp_seconds{${hostSel}} > 0) * 1000";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "D";
+            expr = "max by (timer, unit) (systemd_timer_last_duration_seconds{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "merge";
+            options = { };
+          }
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+              };
+              renameByName = {
+                timer = "Timer";
+                unit = "Target Service";
+                "Value #A" = "Status";
+                "Value #B" = "Last Run";
+                "Value #C" = "Next Run";
+                "Value #D" = "Last Duration";
+              };
+            };
+          }
+        ];
+        overrides = [
+          (fieldOverride "Status" [
+            (prop "custom.cellOptions" { type = "color-background"; })
+            (prop "mappings" [
+              {
+                type = "value";
+                options = {
+                  "1" = {
+                    text = "Healthy";
+                    color = "green";
+                    index = 0;
+                  };
+                  "0" = {
+                    text = "Failed";
+                    color = "red";
+                    index = 1;
+                  };
+                };
+              }
+            ])
+          ])
+          (fieldOverride "Last Run" [ (prop "unit" "dateTimeFromNow") ])
+          (fieldOverride "Next Run" [ (prop "unit" "dateTimeFromNow") ])
+          (fieldOverride "Last Duration" [ (prop "unit" "s") ])
+        ];
+      })
     ];
   };
 
@@ -2701,6 +2794,270 @@ in
             color = "red";
             value = 3024000;
           }
+        ];
+      })
+      (mkRow {
+        id = 11;
+        title = "Offsite Backups (Google Drive / Restic)";
+        y = 27;
+      })
+      (mkStat {
+        id = 12;
+        title = "Last Offsite Backup Age";
+        expr = "max(time() - backup_offsite_last_success_timestamp_seconds{${hostSel}})";
+        x = 0;
+        y = 28;
+        w = 6;
+        h = 5;
+        unit = "dtdurations";
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 100800;
+          }
+          {
+            color = "red";
+            value = 172800;
+          }
+        ];
+      })
+      (mkStat {
+        id = 13;
+        title = "Last Integrity Check Age";
+        expr = "max(time() - backup_offsite_last_check_timestamp_seconds{${hostSel}})";
+        x = 6;
+        y = 28;
+        w = 6;
+        h = 5;
+        unit = "dtdurations";
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "orange";
+            value = 691200;
+          }
+          {
+            color = "red";
+            value = 864000;
+          }
+        ];
+      })
+      (mkStat {
+        id = 14;
+        title = "Remote Stored Size";
+        expr = "sum(backup_offsite_repo_size_bytes{${hostSel}})";
+        x = 12;
+        y = 28;
+        w = 6;
+        h = 5;
+        unit = "bytes";
+      })
+      (mkStat {
+        id = 15;
+        title = "Failed Offsite Jobs";
+        expr = "count((backup_offsite_last_run_success{${hostSel}} == 0) or (backup_offsite_last_check_success{${hostSel}} == 0)) or vector(0)";
+        x = 18;
+        y = 28;
+        w = 6;
+        h = 5;
+        unit = "short";
+        thresholds = [
+          {
+            color = "green";
+            value = null;
+          }
+          {
+            color = "red";
+            value = 1;
+          }
+        ];
+      })
+      (mkTable {
+        id = 16;
+        title = "Offsite Backup Repositories";
+        x = 0;
+        y = 33;
+        w = 24;
+        h = 6;
+        noValue = "No offsite backup runs recorded yet";
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "max by (repo) (backup_offsite_last_run_success{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "max by (repo) (time() - backup_offsite_last_success_timestamp_seconds{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "C";
+            expr = "max by (repo) (backup_offsite_last_check_success{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "D";
+            expr = "max by (repo) (time() - backup_offsite_last_check_timestamp_seconds{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "E";
+            expr = "max by (repo) (backup_offsite_snapshots_count{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "F";
+            expr = "max by (repo) (backup_offsite_repo_size_bytes{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "G";
+            expr = "max by (repo) (backup_offsite_repo_restore_size_bytes{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "H";
+            expr = "max by (repo) (backup_offsite_data_added_bytes{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "I";
+            expr = "max by (repo) (backup_offsite_duration_seconds{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "merge";
+            options = { };
+          }
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+              };
+              renameByName = {
+                repo = "Repository";
+                "Value #A" = "Backup Status";
+                "Value #B" = "Backup Age";
+                "Value #C" = "Check Status";
+                "Value #D" = "Check Age";
+                "Value #E" = "Snapshots";
+                "Value #F" = "Stored Size";
+                "Value #G" = "Restore Size";
+                "Value #H" = "Last Added";
+                "Value #I" = "Last Duration";
+              };
+            };
+          }
+        ];
+        overrides = [
+          (fieldOverride "Backup Status" [
+            (prop "custom.cellOptions" { type = "color-background"; })
+            (prop "mappings" [
+              {
+                type = "value";
+                options = {
+                  "1" = {
+                    text = "OK";
+                    color = "green";
+                    index = 0;
+                  };
+                  "0" = {
+                    text = "Failed";
+                    color = "red";
+                    index = 1;
+                  };
+                };
+              }
+            ])
+          ])
+          (fieldOverride "Check Status" [
+            (prop "custom.cellOptions" { type = "color-background"; })
+            (prop "mappings" [
+              {
+                type = "value";
+                options = {
+                  "1" = {
+                    text = "OK";
+                    color = "green";
+                    index = 0;
+                  };
+                  "0" = {
+                    text = "Failed";
+                    color = "red";
+                    index = 1;
+                  };
+                };
+              }
+            ])
+          ])
+          (fieldOverride "Backup Age" [ (prop "unit" "dtdurations") ])
+          (fieldOverride "Check Age" [ (prop "unit" "dtdurations") ])
+          (fieldOverride "Snapshots" [ (prop "unit" "short") ])
+          (fieldOverride "Stored Size" [ (prop "unit" "bytes") ])
+          (fieldOverride "Restore Size" [ (prop "unit" "bytes") ])
+          (fieldOverride "Last Added" [ (prop "unit" "bytes") ])
+          (fieldOverride "Last Duration" [ (prop "unit" "s") ])
+        ];
+      })
+      (mkTimeseries {
+        id = 17;
+        title = "Offsite Repository Size Over Time";
+        x = 0;
+        y = 39;
+        w = 12;
+        h = 7;
+        unit = "bytes";
+        min = 0;
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "backup_offsite_repo_size_bytes{${hostSel}}";
+            legendFormat = "{{repo}} (stored)";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "backup_offsite_repo_restore_size_bytes{${hostSel}}";
+            legendFormat = "{{repo}} (logical)";
+          })
+        ];
+        overrides = [ (capacityLineOverride "B") ];
+      })
+      (mkTimeseries {
+        id = 18;
+        title = "Offsite Data Added per Run";
+        x = 12;
+        y = 39;
+        w = 12;
+        h = 7;
+        unit = "bytes";
+        min = 0;
+        drawStyle = "bars";
+        fillOpacity = 70;
+        targets = [
+          (mkTarget {
+            expr = "backup_offsite_data_added_bytes{${hostSel}}";
+            legendFormat = "{{repo}}";
+          })
         ];
       })
     ];

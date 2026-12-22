@@ -428,6 +428,80 @@ in
                     self.assertIn("systemd_unit_failed_count 1", metrics)
                     self.assertIn("systemd_unit_health_last_scrape_timestamp_seconds 1700000000", metrics)
 
+                def test_parse_unix_timestamp(self):
+                    self.assertEqual(mod.parse_unix_timestamp("@1700000123"), 1700000123)
+                    self.assertEqual(mod.parse_unix_timestamp("1700000456"), 1700000456)
+                    self.assertEqual(mod.parse_unix_timestamp("n/a"), 0)
+                    self.assertEqual(mod.parse_unix_timestamp(""), 0)
+                    self.assertEqual(mod.parse_unix_timestamp(None), 0)
+                    self.assertEqual(mod.parse_unix_timestamp("0"), 0)
+
+                def test_build_and_format_timer_metrics(self):
+                    timers = [
+                        {
+                            "Id": "backup-offsite-services.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "backup-offsite-services.service",
+                            "LastTriggerUSec": "@1700000000",
+                            "NextElapseUSecRealtime": "@1700086400",
+                        },
+                        {
+                            "Id": "broken.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "",
+                            "LastTriggerUSec": "n/a",
+                            "NextElapseUSecRealtime": "n/a",
+                        },
+                        {
+                            "Id": "unloaded.timer",
+                            "LoadState": "not-found",
+                            "ActiveState": "inactive",
+                            "Unit": "unloaded.service",
+                        },
+                    ]
+                    services = [
+                        {
+                            "Id": "backup-offsite-services.service",
+                            "ExecMainStartTimestampMonotonic": "1000000",
+                            "ExecMainExitTimestampMonotonic": "13500000",
+                        }
+                    ]
+                    failed = {"broken.service": {"invocation_id": "xyz"}}
+                    timer_metrics = mod.build_timer_metrics(timers, services, failed)
+                    self.assertEqual(len(timer_metrics), 2)
+                    by_timer = {t["timer"]: t for t in timer_metrics}
+                    self.assertEqual(by_timer["backup-offsite-services.timer"]["healthy"], 1)
+                    self.assertEqual(by_timer["backup-offsite-services.timer"]["last_trigger"], 1700000000)
+                    self.assertEqual(by_timer["backup-offsite-services.timer"]["next_elapse"], 1700086400)
+                    self.assertAlmostEqual(by_timer["backup-offsite-services.timer"]["duration"], 12.5)
+                    self.assertEqual(by_timer["broken.timer"]["unit"], "broken.service")
+                    self.assertEqual(by_timer["broken.timer"]["healthy"], 0)
+                    self.assertIsNone(by_timer["broken.timer"]["duration"])
+
+                    output = mod.format_prometheus_metrics(failed, 1700000100.0, timers=timer_metrics)
+                    self.assertIn(
+                        'systemd_timer_unit_healthy{timer="backup-offsite-services.timer",unit="backup-offsite-services.service"} 1',
+                        output,
+                    )
+                    self.assertIn(
+                        'systemd_timer_unit_healthy{timer="broken.timer",unit="broken.service"} 0',
+                        output,
+                    )
+                    self.assertIn(
+                        'systemd_timer_last_trigger_timestamp_seconds{timer="backup-offsite-services.timer",unit="backup-offsite-services.service"} 1700000000',
+                        output,
+                    )
+                    self.assertIn(
+                        'systemd_timer_next_elapse_timestamp_seconds{timer="backup-offsite-services.timer",unit="backup-offsite-services.service"} 1700086400',
+                        output,
+                    )
+                    self.assertIn(
+                        'systemd_timer_last_duration_seconds{timer="backup-offsite-services.timer",unit="backup-offsite-services.service"} 12.500',
+                        output,
+                    )
+
 
             suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestSystemdUnitHealth)
             result = unittest.TextTestRunner(verbosity=2).run(suite)

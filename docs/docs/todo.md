@@ -44,17 +44,11 @@
 
 1. ToDo alert-me either wall or notify-send.. test over SSH with tmux.
 
-1. Backup `/nas` ZFS to Google Drive
-
 1. NUC should not have the workstation profile, but a (new) "headless" one, e.g. without Sound and most (or any at all?) things from workstation.nix; see also https://nixos.org/manual/nixos/stable/#sec-profile-headless
 
 1. ~~Wireguard into NUC~~
 
-1. Backup Antigravity Config and Conversations; share between Workstation & Latpop? May not be easily possible, or not without "merging" its sqlite..
-
 1. replace Antigravity with https://github.com/BohdanTkachenko/nix-home/blob/main/flake.nix#L26-L40
-
-1. Backup $HOME to ZFS, as [discussed with Gemini](https://gemini.google.com/app/8e54cb881caec7f8) with `syncoid`
 
 1. https://wiki.nixos.org/wiki/Secret_Service, consider https://dewaldv.com/posts/2026-03-24-proton-pass-secret-service/ ?
 
@@ -68,13 +62,15 @@
 
 1. `ssh-tpm-agent` with PIN; see https://github.com/Foxboron/ssh-tpm-agent/pull/129/changes
 
-1. ZFS send/receive from NUC + Laptop to NAS `/zfs/michi/backup/vinea`? But then NUC + Laptop need to have HOME on ZFS..
-
 1. https://nixos.org/manual/nixos/stable/#sec-upgrading-automatic ? No need, as I have Dependabot - right?
 
 1. Single Boot Password/Passphrase, which unlocks encrypted boot disk, and `/nas` ZFS, and auto logs in, but also unlocks Seahorse, and unlocks the YK
 
 1. [`nix-ipfs-cdns`](https://github.com/vorburger/Notes/tree/master/ToDo/nix-ipfs-cdns)
+
+## Backups
+
+See [Backups ToDo](reference/backup-offsite.md#todo).
 
 ## Monitoring
 

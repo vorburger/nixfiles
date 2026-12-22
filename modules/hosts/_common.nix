@@ -7,6 +7,7 @@
 {
   imports = [
     self.nixosModules.backup
+    self.nixosModules.backup-offsite
     self.nixosModules.smart
     self.nixosModules.zfs-extra
     self.nixosModules.virt-guest
@@ -72,6 +73,7 @@
   services.tinyauth-extra.enable = lib.mkDefault false;
   programs.openscreen.enable = lib.mkDefault false;
   services.cve-report.enable = lib.mkDefault false;
+  services.backup-offsite.enable = lib.mkDefault false;
 
   hardware.cpu.amd.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;
   hardware.cpu.intel.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;

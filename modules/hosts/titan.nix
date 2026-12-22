@@ -228,6 +228,23 @@ mkHost {
             prometheusSnapshotUrl = "http://127.0.0.1:${toString config.services.monitoring.prometheusPort}";
           };
         };
+
+        services.backup-offsite = {
+          enable = !vmTest;
+          repos.services = {
+            remotePath = "titan-backups/services";
+            datasets = [
+              "bardioc/services/enola"
+              "bardioc/services/pocket-id"
+              "bardioc/services/prometheus"
+            ];
+            afterUnits = [
+              "backup-enola.service"
+              "backup-pocket-id.service"
+              "backup-prometheus.service"
+            ];
+          };
+        };
       }
     )
   ];

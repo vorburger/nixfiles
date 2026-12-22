@@ -428,6 +428,59 @@ let
           }
         ];
       }
+      {
+        name = "backup-offsite";
+        rules = [
+          {
+            alert = "BackupOffsiteStale";
+            expr = "(time() - backup_offsite_last_success_timestamp_seconds) > 48 * 3600";
+            for = "1h";
+            labels.severity = "warning";
+            annotations = {
+              summary = "Offsite backup stale for repo {{ $labels.repo }}";
+              description = "Offsite backup repository {{ $labels.repo }} on {{ or $labels.host $labels.instance }} has not completed a successful backup in more than 48 hours. Inspect logs with: journalctl -u backup-offsite-{{ $labels.repo }}.service -n 50 --no-pager";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "16";
+            };
+          }
+          {
+            alert = "BackupOffsiteFailed";
+            expr = "backup_offsite_last_run_success == 0";
+            for = "5m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "Offsite backup failed for repo {{ $labels.repo }}";
+              description = "The most recent offsite backup attempt for repository {{ $labels.repo }} on {{ or $labels.host $labels.instance }} failed. Inspect logs with: journalctl -u backup-offsite-{{ $labels.repo }}.service -n 50 --no-pager";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "16";
+            };
+          }
+          {
+            alert = "BackupOffsiteCheckStale";
+            expr = "(time() - backup_offsite_last_check_timestamp_seconds) > 10 * 86400";
+            for = "1h";
+            labels.severity = "warning";
+            annotations = {
+              summary = "Offsite backup integrity check stale for repo {{ $labels.repo }}";
+              description = "Offsite backup repository {{ $labels.repo }} on {{ or $labels.host $labels.instance }} has not passed a Restic integrity check in more than 10 days. Inspect logs with: journalctl -u backup-offsite-{{ $labels.repo }}-check.service -n 50 --no-pager";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "16";
+            };
+          }
+          {
+            alert = "BackupOffsiteCheckFailed";
+            expr = "backup_offsite_last_check_success == 0";
+            for = "5m";
+            labels.severity = "critical";
+            annotations = {
+              summary = "Offsite backup integrity check failed for repo {{ $labels.repo }}";
+              description = "The most recent Restic integrity check for repository {{ $labels.repo }} on {{ or $labels.host $labels.instance }} failed. Inspect logs with: journalctl -u backup-offsite-{{ $labels.repo }}-check.service -n 50 --no-pager";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "16";
+            };
+          }
+        ];
+      }
     ];
   };
 
@@ -1358,6 +1411,124 @@ let
                   description = "Systemd unit ollama.service on ixo has been in failed state for more than 2 minutes. Inspect logs with: journalctl -u ollama.service -n 50 --no-pager";
                   __dashboardUid__ = "systemd";
                   __panelId__ = "5";
+                };
+              }
+            ];
+          }
+        ];
+      }
+      {
+        name = "backup-offsite-alerts";
+        interval = "1m";
+        input_series = [
+          {
+            # 48 * 3600 = 172800; promtool starts time() at Unix epoch 0.
+            series = ''backup_offsite_last_success_timestamp_seconds{instance="127.0.0.1:9100",repo="services"}'';
+            values = "-172801+0x70";
+          }
+          {
+            series = ''backup_offsite_last_success_timestamp_seconds{instance="127.0.0.1:9100",repo="fresh"}'';
+            values = "0+0x70";
+          }
+          {
+            series = ''backup_offsite_last_run_success{instance="127.0.0.1:9100",repo="services"}'';
+            values = "0+0x70";
+          }
+          {
+            series = ''backup_offsite_last_run_success{instance="127.0.0.1:9100",repo="fresh"}'';
+            values = "1+0x70";
+          }
+          {
+            # 10 * 86400 = 864000
+            series = ''backup_offsite_last_check_timestamp_seconds{instance="127.0.0.1:9100",repo="services"}'';
+            values = "-864001+0x70";
+          }
+          {
+            series = ''backup_offsite_last_check_timestamp_seconds{instance="127.0.0.1:9100",repo="fresh"}'';
+            values = "0+0x70";
+          }
+          {
+            series = ''backup_offsite_last_check_success{instance="127.0.0.1:9100",repo="services"}'';
+            values = "0+0x70";
+          }
+          {
+            series = ''backup_offsite_last_check_success{instance="127.0.0.1:9100",repo="fresh"}'';
+            values = "1+0x70";
+          }
+        ];
+        alert_rule_test = [
+          {
+            eval_time = "65m";
+            alertname = "BackupOffsiteStale";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  repo = "services";
+                };
+                exp_annotations = {
+                  summary = "Offsite backup stale for repo services";
+                  description = "Offsite backup repository services on 127.0.0.1:9100 has not completed a successful backup in more than 48 hours. Inspect logs with: journalctl -u backup-offsite-services.service -n 50 --no-pager";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "16";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "10m";
+            alertname = "BackupOffsiteFailed";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  repo = "services";
+                };
+                exp_annotations = {
+                  summary = "Offsite backup failed for repo services";
+                  description = "The most recent offsite backup attempt for repository services on 127.0.0.1:9100 failed. Inspect logs with: journalctl -u backup-offsite-services.service -n 50 --no-pager";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "16";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "65m";
+            alertname = "BackupOffsiteCheckStale";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  repo = "services";
+                };
+                exp_annotations = {
+                  summary = "Offsite backup integrity check stale for repo services";
+                  description = "Offsite backup repository services on 127.0.0.1:9100 has not passed a Restic integrity check in more than 10 days. Inspect logs with: journalctl -u backup-offsite-services-check.service -n 50 --no-pager";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "16";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "10m";
+            alertname = "BackupOffsiteCheckFailed";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "critical";
+                  instance = "127.0.0.1:9100";
+                  repo = "services";
+                };
+                exp_annotations = {
+                  summary = "Offsite backup integrity check failed for repo services";
+                  description = "The most recent Restic integrity check for repository services on 127.0.0.1:9100 failed. Inspect logs with: journalctl -u backup-offsite-services-check.service -n 50 --no-pager";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "16";
                 };
               }
             ];
