@@ -109,6 +109,29 @@ in
           defaultText = lib.literalExpression ''if config.services.tinyauth-extra.enable then "''${config.services.tinyauth-extra.appUrl}/logout" else null'';
           description = "Logout URL passed as VITE_AUTH_LOGOUT_URL when building enola2ui.";
         };
+        ollamaHost = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default =
+            if config.services.ollama.enable or false then
+              let
+                ollamaHostAddr =
+                  if
+                    builtins.elem (config.services.ollama.host or "127.0.0.1") [
+                      "0.0.0.0"
+                      "::"
+                      "[::]"
+                    ]
+                  then
+                    "127.0.0.1"
+                  else
+                    config.services.ollama.host or "127.0.0.1";
+              in
+              "http://${ollamaHostAddr}:${toString (config.services.ollama.port or 11434)}"
+            else
+              null;
+          defaultText = lib.literalExpression ''if config.services.ollama.enable then "http://127.0.0.1:''${toString config.services.ollama.port}" else null'';
+          description = "Ollama API base URL passed as OLLAMA_HOST to enola.service (auto-configured when services.ollama.enable is true).";
+        };
         environment = lib.mkOption {
           type = lib.types.attrsOf lib.types.str;
           default = { };
@@ -129,6 +152,7 @@ in
       };
     content =
       {
+        config,
         cfg,
         lib,
         pkgs,
@@ -333,11 +357,17 @@ in
           after = [
             "network.target"
             "agenix.service"
-          ];
+          ]
+          ++ lib.optional (
+            cfg.ollamaHost != null && (config.services.ollama.enable or false)
+          ) "ollama.service";
           restartTriggers = [ ../../secrets/encrypted/enola-origin-secret.age ];
           environment = {
             ENOLA_AUTH_MODE = cfg.authMode;
             UI_URL = cfg.uiUrl;
+          }
+          // lib.optionalAttrs (cfg.ollamaHost != null) {
+            OLLAMA_HOST = cfg.ollamaHost;
           }
           // cfg.environment;
           serviceConfig = {
@@ -448,6 +478,7 @@ in
 
             # Ensure titan's configured enola-builder ExecStart evaluates cleanly.
             test -n ${lib.escapeShellArg self.nixosConfigurations.titan.config.systemd.services.enola-builder.serviceConfig.ExecStart}
+            test ${lib.escapeShellArg self.nixosConfigurations.titan.config.systemd.services.enola.environment.OLLAMA_HOST} = "http://127.0.0.1:11434"
 
             echo "OK: enola-builder git auth cleanup and in-memory rotation check passed" >"$out"
           '';

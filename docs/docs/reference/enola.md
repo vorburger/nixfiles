@@ -91,6 +91,7 @@ services.backup.jobs.enola = {
 - `services.enola.uiUrl`: Public origin URL for the Enola UI (defaults to `"https://vaish.home.vorburger.ch"`), passed as `UI_URL` to `enola.service` and `API_URL` to `enola-builder`.
 - `services.enola.authMode`: Authentication mode passed as `ENOLA_AUTH_MODE` (`"proxy-headers"` or `"clerk"`, defaults to `"proxy-headers"`, which sets `VITE_AUTH_MODE=proxy` in `enola-builder`).
 - `services.enola.logoutUrl`: Logout URL passed as `VITE_AUTH_LOGOUT_URL` when building `enola2ui` (defaults to `"${config.services.tinyauth-extra.appUrl}/logout"` when `services.tinyauth-extra.enable` is true, or `null` otherwise).
+- `services.enola.ollamaHost`: Ollama API base URL passed as `OLLAMA_HOST` to `enola.service` (defaults to `"http://127.0.0.1:<port>"` when `services.ollama.enable` is true, or `null` otherwise). When auto-configured, `enola.service` also orders `after = [ "ollama.service" ]`.
 - `services.enola.environment`: Additional attribute set of environment variables passed to `enola.service` (used e.g. for required startup variables `ENOLA_EMAIL_SMTP_HOST`, `ENOLA_EMAIL_SMTP_PORT`, `ENOLA_EMAIL_SMTP_SENDER`, `ENOLA_EMAIL_SMTP_PASSWORD`, and `ENOLA_SUPPORT_EMAIL`, which can use `smtp.invalid` placeholders when email is unused).
 - `services.enola.builder.enable`: Whether to enable the automated builder service and timer (defaults to `false`).
 - `services.enola.builder.calendar`: Systemd calendar schedule for the builder timer (defaults to `"hourly"`).
