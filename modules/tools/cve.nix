@@ -167,20 +167,16 @@
 
       legacyPackages.cve-closure-members =
         lib.optionalAttrs (stableMembers != [ ]) {
-          nixpkgs-stable = builtins.listToAttrs (
-            map (m: {
-              inherit (m) name;
-              value = m.path.drvPath;
-            }) stableMembers
-          );
+          nixpkgs-stable = map (m: {
+            inherit (m) name;
+            drvPath = m.path.drvPath;
+          }) stableMembers;
         }
         // lib.optionalAttrs (unstableMembers != [ ]) {
-          nixpkgs = builtins.listToAttrs (
-            map (m: {
-              inherit (m) name;
-              value = m.path.drvPath;
-            }) unstableMembers
-          );
+          nixpkgs = map (m: {
+            inherit (m) name;
+            drvPath = m.path.drvPath;
+          }) unstableMembers;
         };
 
       packages = {

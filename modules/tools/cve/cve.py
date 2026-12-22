@@ -713,21 +713,44 @@ def plan_union_targets(
     return union_specs + standalone, members_by_attr
 
 
+def _normalize_member_drvs(data: Any) -> list[tuple[str, str]]:
+    """Normalize cve-closure-members or fallback eval output into (label, drvPath) pairs."""
+    pairs: list[tuple[str, str]] = []
+    if isinstance(data, dict):
+        for k, v in data.items():
+            label = str(k)
+            if isinstance(v, str) and v:
+                pairs.append((label, v))
+            elif isinstance(v, list):
+                for item in v:
+                    if isinstance(item, str) and item:
+                        pairs.append((label, item))
+    elif isinstance(data, list):
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or item.get("name") or "")
+            drv = str(item.get("drv") or item.get("drvPath") or "")
+            if label and drv:
+                pairs.append((label, drv))
+    return pairs
+
+
 def _resolve_member_drvs(
     repo: Path,
     system: str,
     members: Sequence[TargetSpec],
     *,
     channel: str | None = None,
-) -> dict[str, str]:
-    """Batch-resolve .drvPath for union member targets via nix eval."""
+) -> list[tuple[str, str]]:
+    """Batch-resolve (label, .drvPath) pairs for union member targets via nix eval."""
     if not members:
-        return {}
+        return []
     if channel:
         fast_expr = (
             f'let root = builtins.getFlake "path:{repo}"; '
             f'members = ((root.legacyPackages or {{}})."{system}" or {{}})."cve-closure-members" or {{}}; '
-            f'in members."{channel}" or {{}}'
+            f'in members."{channel}" or []'
         )
         fast_proc = subprocess.run(
             ["nix", "eval", "--json", "--impure", "--expr", fast_expr],
@@ -741,12 +764,9 @@ def _resolve_member_drvs(
                 fast_data = json.loads(fast_proc.stdout)
             except json.JSONDecodeError:
                 fast_data = None
-            if isinstance(fast_data, dict) and fast_data:
-                return {
-                    str(k): str(v)
-                    for k, v in fast_data.items()
-                    if isinstance(v, str) and v
-                }
+            fast_pairs = _normalize_member_drvs(fast_data)
+            if fast_pairs:
+                return fast_pairs
 
     lines: list[str] = []
     for m in members:
@@ -773,12 +793,10 @@ def _resolve_member_drvs(
                 expr = f'{sub}.devShells."{system}"."{m.short_name}".drvPath'
             else:
                 continue
-        lines.append(f'  "{label}" = {expr};')
+        lines.append(f'  {{ label = "{label}"; drv = {expr}; }}')
 
     nix_expr = (
-        f'let root = builtins.getFlake "path:{repo}"; in {{\n'
-        + "\n".join(lines)
-        + "\n}"
+        f'let root = builtins.getFlake "path:{repo}"; in [\n' + "\n".join(lines) + "\n]"
     )
     proc = subprocess.run(
         ["nix", "eval", "--json", "--impure", "--expr", nix_expr],
@@ -794,22 +812,25 @@ def _resolve_member_drvs(
             f"Warning: failed to resolve member derivations for attribution: {summary}",
             file=sys.stderr,
         )
-        return {}
+        return []
     try:
         data = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {str(k): str(v) for k, v in data.items() if isinstance(v, str) and v}
+        return []
+    return _normalize_member_drvs(data)
 
 
 def build_drv_to_members(
-    member_drvs: Mapping[str, str],
+    member_drvs: Mapping[str, str] | Sequence[tuple[str, str]],
 ) -> dict[str, set[str]]:
     """Map every requisite .drv path to the member labels whose closure contains it."""
+    items = (
+        list(member_drvs.items())
+        if isinstance(member_drvs, Mapping)
+        else list(member_drvs)
+    )
     drv_to_members: dict[str, set[str]] = {}
-    for label, drv_path in member_drvs.items():
+    for label, drv_path in items:
         if not drv_path.endswith(".drv") or not Path(drv_path).exists():
             continue
         proc = subprocess.run(

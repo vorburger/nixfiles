@@ -467,38 +467,88 @@ class AggregationAndReportTests(unittest.TestCase):
 
     def test_resolve_member_drvs_fast_path_and_fallback(self) -> None:
         repo = Path("/repo")
-        sub_dir = repo / "flakes" / "bun"
+        sub_dir = repo / "flakes" / "lychee"
         members = [
             cve.TargetSpec(
-                group="flakes-bun",
+                group="flakes-lychee",
                 flakeref=str(sub_dir),
                 flake_dir=sub_dir,
-                sarif_location="flakes/bun/flake.nix",
+                sarif_location="flakes/lychee/flake.nix",
+                input_name="nixpkgs",
+                unstable_ref="",
+                kind="package",
+                short_name="default",
+                target_attr="packages.x86_64-linux.default",
+            ),
+            cve.TargetSpec(
+                group="flakes-lychee",
+                flakeref=str(sub_dir),
+                flake_dir=sub_dir,
+                sarif_location="flakes/lychee/flake.nix",
                 input_name="nixpkgs",
                 unstable_ref="",
                 kind="devShell",
                 short_name="default",
                 target_attr="devShells.x86_64-linux.default",
-            )
+            ),
         ]
 
-        fast_proc = mock.Mock(
+        fast_dict_proc = mock.Mock(
             returncode=0,
-            stdout=json.dumps({"flakes/bun:default": "/nix/store/aaa-bun.drv"}),
+            stdout=json.dumps({"flakes/lychee:default": "/nix/store/aaa-lychee.drv"}),
             stderr="",
         )
-        with mock.patch("subprocess.run", return_value=fast_proc) as run_mock:
+        with mock.patch("subprocess.run", return_value=fast_dict_proc) as run_mock:
             res = cve._resolve_member_drvs(
                 repo, "x86_64-linux", members, channel="nixpkgs"
             )
-        self.assertEqual(res, {"flakes/bun:default": "/nix/store/aaa-bun.drv"})
+        self.assertEqual(res, [("flakes/lychee:default", "/nix/store/aaa-lychee.drv")])
         self.assertEqual(run_mock.call_count, 1)
         self.assertIn("cve-closure-members", run_mock.call_args.args[0][-1])
+
+        fast_list_proc = mock.Mock(
+            returncode=0,
+            stdout=json.dumps(
+                [
+                    {
+                        "name": "flakes/lychee:default",
+                        "drvPath": "/nix/store/pkg-lychee.drv",
+                    },
+                    {
+                        "name": "flakes/lychee:default",
+                        "drvPath": "/nix/store/shell-lychee.drv",
+                    },
+                ]
+            ),
+            stderr="",
+        )
+        with mock.patch("subprocess.run", return_value=fast_list_proc):
+            res = cve._resolve_member_drvs(
+                repo, "x86_64-linux", members, channel="nixpkgs"
+            )
+        self.assertEqual(
+            res,
+            [
+                ("flakes/lychee:default", "/nix/store/pkg-lychee.drv"),
+                ("flakes/lychee:default", "/nix/store/shell-lychee.drv"),
+            ],
+        )
 
         fail_fast = mock.Mock(returncode=1, stdout="", stderr="missing attr")
         ok_fallback = mock.Mock(
             returncode=0,
-            stdout=json.dumps({"flakes/bun:default": "/nix/store/bbb-bun.drv"}),
+            stdout=json.dumps(
+                [
+                    {
+                        "label": "flakes/lychee:default",
+                        "drv": "/nix/store/pkg-lychee.drv",
+                    },
+                    {
+                        "label": "flakes/lychee:default",
+                        "drv": "/nix/store/shell-lychee.drv",
+                    },
+                ]
+            ),
             stderr="",
         )
         with mock.patch(
@@ -507,11 +557,19 @@ class AggregationAndReportTests(unittest.TestCase):
             res = cve._resolve_member_drvs(
                 repo, "x86_64-linux", members, channel="nixpkgs"
             )
-        self.assertEqual(res, {"flakes/bun:default": "/nix/store/bbb-bun.drv"})
+        self.assertEqual(
+            res,
+            [
+                ("flakes/lychee:default", "/nix/store/pkg-lychee.drv"),
+                ("flakes/lychee:default", "/nix/store/shell-lychee.drv"),
+            ],
+        )
         self.assertEqual(run_mock.call_count, 2)
         fallback_expr = run_mock.call_args_list[1].args[0][-1]
-        self.assertIn('import (/. + "/repo/flakes/bun/flake.nix")', fallback_expr)
-        self.assertNotIn('import "/repo/flakes/bun/flake.nix"', fallback_expr)
+        self.assertIn('import (/. + "/repo/flakes/lychee/flake.nix")', fallback_expr)
+        self.assertNotIn('import "/repo/flakes/lychee/flake.nix"', fallback_expr)
+        self.assertIn('{ label = "flakes/lychee:default";', fallback_expr)
+        self.assertNotIn('"flakes/lychee:default" =', fallback_expr)
 
 
 class TokenFailFastTests(unittest.TestCase):
