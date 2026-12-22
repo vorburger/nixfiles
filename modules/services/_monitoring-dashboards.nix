@@ -4,6 +4,7 @@
   pkgs,
   lib ? pkgs.lib,
   ntfyUrl ? null,
+  grafitoUrl ? null,
 }:
 let
   ds = {
@@ -754,6 +755,20 @@ let
   };
 
   prop = id: value: { inherit id value; };
+
+  grafitoUnitLinkOverride =
+    fieldName: since:
+    lib.optional (grafitoUrl != null) (
+      fieldOverride fieldName [
+        (prop "links" [
+          {
+            title = "View logs in Grafito";
+            url = "${grafitoUrl}/?unit=\${__value.raw}&since=${since}";
+            targetBlank = true;
+          }
+        ])
+      ]
+    );
 
   capacityLineOverride =
     refId:
@@ -1734,6 +1749,12 @@ in
         w = 24;
         h = 5;
         noValue = "No failed systemd units";
+        links = lib.optional (grafitoUrl != null) {
+          title = "Open Grafito Logs";
+          url = grafitoUrl;
+          targetBlank = true;
+        };
+        overrides = grafitoUnitLinkOverride "Unit" "-24h";
         targets = [
           (mkTarget {
             expr = ''max by (instance, name) ((max_over_time(node_systemd_unit_state{${hostSel},state="failed"}[2m]) == 1) or on(instance, name) (systemd_unit_failed{${hostSel}} == 1))'';
@@ -2033,7 +2054,8 @@ in
           (fieldOverride "Net RX/s" [ (prop "unit" "Bps") ])
           (fieldOverride "Net TX/s" [ (prop "unit" "Bps") ])
           (fieldOverride "Restarts" [ (prop "unit" "short") ])
-        ];
+        ]
+        ++ grafitoUnitLinkOverride "Service" "-6h";
       })
       (mkRow {
         id = 20;
@@ -2048,6 +2070,11 @@ in
         w = 24;
         h = 10;
         noValue = "No timers reported";
+        links = lib.optional (grafitoUrl != null) {
+          title = "Open Grafito Logs";
+          url = grafitoUrl;
+          targetBlank = true;
+        };
         sortBy = [
           {
             displayName = "Next Run";
@@ -2132,7 +2159,8 @@ in
           (fieldOverride "Last Run" [ (prop "unit" "dateTimeFromNow") ])
           (fieldOverride "Next Run" [ (prop "unit" "dateTimeFromNow") ])
           (fieldOverride "Last Duration" [ (prop "unit" "dtdurations") ])
-        ];
+        ]
+        ++ grafitoUnitLinkOverride "Target Service" "-24h";
       })
       (mkTimeseries {
         id = 22;
@@ -3062,7 +3090,18 @@ in
           (fieldOverride "Restore Size" [ (prop "unit" "bytes") ])
           (fieldOverride "Last Added" [ (prop "unit" "bytes") ])
           (fieldOverride "Last Duration" [ (prop "unit" "dtdurations") ])
-        ];
+        ]
+        ++ lib.optional (grafitoUrl != null) (
+          fieldOverride "Repository" [
+            (prop "links" [
+              {
+                title = "View offsite backup logs in Grafito";
+                url = "${grafitoUrl}/?unit=backup-offsite-\${__value.raw}.service&since=-7d";
+                targetBlank = true;
+              }
+            ])
+          ]
+        );
       })
       (mkTimeseries {
         id = 17;

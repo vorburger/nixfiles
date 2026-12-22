@@ -169,7 +169,16 @@ in
         alertmanagerNtfySecretExists = builtins.pathExists ../../secrets/encrypted/alertmanager-ntfy.age;
         useNtfy = config.services.ntfy.enable && alertmanagerNtfySecretExists;
         ntfyUrl = if useNtfy then "https://${config.services.ntfy.hostName}/${cfg.ntfyTopic}" else null;
-        curatedDashboards = mkDashboards { inherit pkgs lib ntfyUrl; };
+        grafitoUrl =
+          if config.services.grafito.enable then "https://${config.services.grafito.hostName}" else null;
+        curatedDashboards = mkDashboards {
+          inherit
+            pkgs
+            lib
+            ntfyUrl
+            grafitoUrl
+            ;
+        };
         remoteStaticConfigs =
           portAttr:
           lib.concatLists (
@@ -572,6 +581,7 @@ in
             self.nixosModules.locale-ch
             self.nixosModules.metrics-exporter
             self.nixosModules.monitoring
+            self.nixosModules.grafito
             self.nixosModules.ntfy
             self.nixosModules.tinyauth-extra
             (
@@ -593,6 +603,7 @@ in
                       remoteHosts.ixo.ephemeral = true;
                     };
                     ntfy.enable = true;
+                    grafito.enable = true;
                     caddy-extra.enable = true;
                     tinyauth-extra.enable = true;
                   };
@@ -1197,7 +1208,9 @@ in
                   fi
                   if ! echo "$systemd_json" | jq -e '
                     (.dashboard.panels[] | select(.id == 5) |
-                      .title == "Failed Systemd Units" and .gridPos.h == 5)
+                      .title == "Failed Systemd Units"
+                      and .gridPos.h == 5
+                      and (.fieldConfig.overrides | any(.[]; .matcher.options == "Unit" and any(.properties[]; .id == "links" and any(.value[]; .url | contains("logs.home.vorburger.ch/?unit="))))))
                     and (.dashboard.panels | any(.[]; .id == 8) | not)
                     and (.dashboard.panels[] | select(.id == 10) | .type == "row")
                     and (.dashboard.panels[] | select(.id == 11) | .targets[0].expr | contains("container_cpu_usage_seconds_total"))
@@ -1215,7 +1228,8 @@ in
                       and (.targets | any(.[]; .expr | contains("systemd_timer_unit_healthy")))
                       and (.targets | any(.[]; .expr | contains("systemd_timer_last_trigger_timestamp_seconds")))
                       and (.targets | all(.[]; .expr | contains("by (instance, timer, unit)")))
-                      and (.fieldConfig.overrides | any(.[]; .matcher.options == "Last Duration" and any(.properties[]; .id == "unit" and .value == "dtdurations"))))
+                      and (.fieldConfig.overrides | any(.[]; .matcher.options == "Last Duration" and any(.properties[]; .id == "unit" and .value == "dtdurations")))
+                      and (.fieldConfig.overrides | any(.[]; .matcher.options == "Target Service" and any(.properties[]; .id == "links" and any(.value[]; .url | contains("logs.home.vorburger.ch/?unit="))))))
                     and (.dashboard.panels[] | select(.id == 22) |
                       .type == "timeseries" and (.targets[0].expr | contains("systemd_timer_last_duration_seconds")))
                     and (.dashboard.panels[] | select(.id == 23) |
@@ -1296,7 +1310,8 @@ in
                     and (.dashboard.panels[] | select(.id == 16) |
                       .type == "table"
                       and (.targets | any(.[]; .expr | contains("backup_offsite_snapshots_count")))
-                      and (.fieldConfig.overrides | any(.[]; .matcher.options == "Last Duration" and any(.properties[]; .id == "unit" and .value == "dtdurations"))))
+                      and (.fieldConfig.overrides | any(.[]; .matcher.options == "Last Duration" and any(.properties[]; .id == "unit" and .value == "dtdurations")))
+                      and (.fieldConfig.overrides | any(.[]; .matcher.options == "Repository" and any(.properties[]; .id == "links" and any(.value[]; .url | contains("logs.home.vorburger.ch/?unit=backup-offsite-"))))))
                     and (.dashboard.panels[] | select(.id == 17) | .type == "timeseries" and (.targets | any(.[]; .expr | contains("backup_offsite_repo_size_bytes"))))
                     and (.dashboard.panels[] | select(.id == 18) | .type == "timeseries" and (.targets[0].expr | contains("backup_offsite_data_added_bytes")))
                     and (.dashboard.panels[] | select(.id == 19) | .type == "timeseries" and (.targets[0].expr | contains("backup_offsite_duration_seconds")))

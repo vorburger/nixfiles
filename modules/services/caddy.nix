@@ -206,6 +206,17 @@ lib.recursiveUpdate secret {
                     '';
               };
             })
+            (lib.mkIf config.services.grafito.enable {
+              ${config.services.grafito.hostName} = {
+                useACMEHost = domain;
+                extraConfig = ''
+                  route {
+                    import sso_auth
+                    reverse_proxy 127.0.0.1:${toString config.services.grafito.port}
+                  }
+                '';
+              };
+            })
             (lib.mkIf config.services.ntfy.enable {
               ${config.services.ntfy.hostName} = {
                 useACMEHost = domain;
@@ -216,7 +227,7 @@ lib.recursiveUpdate secret {
             })
           ];
           # Auth: Passkey SSO via Pocket ID (id.home.vorburger.ch) + Tinyauth (auth.home.vorburger.ch) + (sso_auth);
-          # wired on hello.home.vorburger.ch, vaish.home.vorburger.ch, and grafana.home.vorburger.ch.
+          # wired on hello.home.vorburger.ch, vaish.home.vorburger.ch, grafana.home.vorburger.ch, and logs.home.vorburger.ch.
           # TODO Services overview welcome sort of page; static, or auto-generated?
           # TODO http://localhost/ should show ^^^ it
           # TODO http://home.vorburger.ch/ should show ^^^ it

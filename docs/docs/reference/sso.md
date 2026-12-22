@@ -20,6 +20,7 @@ This document describes the self-hosted Passkey (WebAuthn) Single Sign-On stack 
    - `https://hello.home.vorburger.ch` is protected by `(sso_auth)` and echoes `"hello, caddy!"` along with the injected `Remote-User`, `Remote-Name`, `Remote-Email`, `Remote-Groups`, and `Remote-Sub` headers so the full Passkey + `forward_auth` flow can be verified independently.
    - `https://vaish.home.vorburger.ch` is protected by `(sso_auth)` (with `/v1/*` `X-API-Key` requests bypassing interactive browser SSO while still stripping forged `Remote-*` headers) and passes `X-Origin-Secret` from `/run/secrets/enola-origin-secret` to Enola2 (see [enola.md](enola.md)).
    - `https://grafana.home.vorburger.ch` is protected by `(sso_auth)` and wired into Grafana `[auth.proxy]` (see [monitoring.md](monitoring.md#auth)).
+   - `https://logs.home.vorburger.ch` is strictly protected by `(sso_auth)` for the read-only Grafito systemd journal viewer (see [logs.md](logs.md)).
    - `https://vorbflix.home.vorburger.ch` (Jellyfin) and `https://seerr.home.vorburger.ch` (Seerr) intentionally do **not** use `(sso_auth)` so native apps and existing built-in user accounts keep working untouched.
 
 ## Initial Setup Checklist (on `titan`)

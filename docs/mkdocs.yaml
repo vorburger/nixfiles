@@ -26,6 +26,7 @@ nav:
   - References:
       - reference/index.md
       - reference/monitoring.md
+      - reference/logs.md
       - reference/power.md
       - reference/tmp.md
       - reference/smart.md

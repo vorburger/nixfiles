@@ -18,8 +18,10 @@ This repository provides modular services for system telemetry, monitoring, and 
   - **Prometheus** (`/d/prometheus`): TSDB block size vs. the 30 GB retention cap, WAL and head chunk storage footprint, active head series, sample ingest rate, compaction/WAL error counts, and per-target scrape duration and sample counts.
 - **Reference Dashboards** (in the `Reference` folder): Community dashboards Node Exporter Full (`1860`, revision `45`) and SMART Disk Monitoring (`20204`, revision `1`), kept for deep ad-hoc exploration.
 - **ntfy**: <https://ntfy.home.vorburger.ch> (LAN and WireGuard only — never exposed to the public internet; token-authenticated with `auth-default-access: deny-all`).
+- **Grafito Logs**: <https://logs.home.vorburger.ch> (read-only `systemd-journal` viewer behind Caddy Passkey SSO; see [logs.md](logs.md)). Linked via 1-click Data Links from `/d/systemd` (**Failed Systemd Units**, **Per-Service Resource Snapshot**, **Scheduled Timers Overview**) and `/d/zfs` (**Offsite Backup Repositories**).
 - **Local endpoints on `titan`**:
   - Grafana: `http://127.0.0.1:3001` (non-default port to avoid colliding with the `enola2ui` dev server on `3000`).
+  - Grafito: `http://127.0.0.1:3111`.
   - `grafana-image-renderer`: `http://127.0.0.1:8081`.
   - Prometheus: `http://127.0.0.1:9092` (non-default port to avoid colliding with the Firestore Emulator UI on `9090` and Transmission on `9091`).
   - Alertmanager: `http://127.0.0.1:9093`.

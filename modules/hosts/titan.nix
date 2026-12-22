@@ -49,6 +49,7 @@ mkHost {
           };
         };
         services.ntfy.enable = true;
+        services.grafito.enable = true;
         services.metrics-exporter.enableDrm = true;
         services.enola = {
           enable = true;
