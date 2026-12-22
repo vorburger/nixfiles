@@ -1233,7 +1233,9 @@ in
                     and (.dashboard.panels[] | select(.id == 22) |
                       .type == "timeseries" and (.targets[0].expr | contains("systemd_timer_last_duration_seconds")))
                     and (.dashboard.panels[] | select(.id == 23) |
-                      .type == "timeseries" and (.targets[0].expr | contains("changes(systemd_timer_last_trigger_timestamp_seconds")))
+                      .type == "timeseries"
+                      and (.targets[0].expr | contains("systemd_timer_last_trigger_timestamp_seconds"))
+                      and (.targets[0].expr | contains("offset $__interval")))
                     and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~`''${instance:regex}:.*`")))
                   ' >/dev/null; then
                     echo "Systemd dashboard failed checks for Failed Systemd Units, removed panel 8, Per-Service Resources panels 10-19, Timers panels 20-23, or multi-host instance filter" >&2

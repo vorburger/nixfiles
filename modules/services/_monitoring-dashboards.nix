@@ -2196,7 +2196,7 @@ in
         spanNulls = false;
         targets = [
           (mkTarget {
-            expr = "max by (instance, unit) (changes(systemd_timer_last_trigger_timestamp_seconds{${hostSel}}[$__rate_interval]) > 0)";
+            expr = "(max by (instance, unit) (systemd_timer_last_trigger_timestamp_seconds{${hostSel}}) > bool max by (instance, unit) (systemd_timer_last_trigger_timestamp_seconds{${hostSel}} offset $__interval)) == 1";
             legendFormat = "{{unit}}";
           })
         ];
