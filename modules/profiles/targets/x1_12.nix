@@ -37,5 +37,15 @@
       boot.blacklistedKernelModules = lib.optionals (!config.hardware.cpu.intel.npu.enable) [
         "intel_vpu"
       ];
+
+      # Intel Low Power Mode Daemon (Meteor Lake LP-E core power optimization).
+      # Integrates with power-profiles-daemon over D-Bus; upstream XML defaults both to -1 (off).
+      services.intel-lpmd = {
+        enable = true;
+        configOverrides = {
+          BalancedDef = 0;
+          PowersaverDef = 0;
+        };
+      };
     };
 }
