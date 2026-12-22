@@ -49,6 +49,8 @@
 
   boot.loader.grub.enable = false;
   boot.loader.systemd-boot.enable = true;
+  # Rescue USB carries a single generation, so Automatic Boot Assessment has nothing to fall back to.
+  boot.loader.systemd-boot.bootCounting.enable = false;
 
   # IMPORTANT: Must be false on a USB stick.
   # Setting this to true would write boot entries into the EFI NVRAM of whichever
