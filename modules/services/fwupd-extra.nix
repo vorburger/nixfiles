@@ -22,6 +22,15 @@ in
           }
         });
       '';
+
+      # fwupdmgr refresh runs as unprivileged user fwupd-refresh and needs polkitd
+      # (via fwupd) to authorize metadata refreshes. Express this dependency so
+      # systemd ensures polkit.service is active before starting fwupd-refresh.service
+      # (e.g., if fwupd-refresh.timer fires while switch-to-configuration restarts polkit).
+      systemd.services.fwupd-refresh = {
+        requires = [ "polkit.service" ];
+        after = [ "polkit.service" ];
+      };
     };
   };
 }
