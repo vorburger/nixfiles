@@ -502,6 +502,100 @@ in
                         output,
                     )
 
+                def test_parse_monotonic_timespan_seconds(self):
+                    self.assertAlmostEqual(mod.parse_monotonic_timespan_seconds("45min 12.5s"), 2712.5)
+                    self.assertAlmostEqual(mod.parse_monotonic_timespan_seconds("1d 2h 3min 4s"), 93784.0)
+                    self.assertAlmostEqual(mod.parse_monotonic_timespan_seconds("500ms"), 0.5)
+                    self.assertAlmostEqual(mod.parse_monotonic_timespan_seconds("1500000"), 1.5)
+                    self.assertEqual(mod.parse_monotonic_timespan_seconds("infinity"), 0.0)
+                    self.assertEqual(mod.parse_monotonic_timespan_seconds("0"), 0.0)
+                    self.assertEqual(mod.parse_monotonic_timespan_seconds("n/a"), 0.0)
+                    self.assertEqual(mod.parse_monotonic_timespan_seconds(""), 0.0)
+                    self.assertEqual(mod.parse_monotonic_timespan_seconds(None), 0.0)
+
+                def test_monotonic_next_elapse_and_inactive_and_midrun_duration(self):
+                    timers = [
+                        {
+                            "Id": "mono.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "mono.service",
+                            "LastTriggerUSec": "@1700000000",
+                            "NextElapseUSecRealtime": "n/a",
+                            "NextElapseUSecMonotonic": "10min",
+                        },
+                        {
+                            "Id": "both.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "both.service",
+                            "LastTriggerUSec": "@1700000000",
+                            "NextElapseUSecRealtime": "@1700000900",
+                            "NextElapseUSecMonotonic": "10min",
+                        },
+                        {
+                            "Id": "stopped.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "inactive",
+                            "Unit": "stopped.service",
+                            "LastTriggerUSec": "n/a",
+                            "NextElapseUSecRealtime": "n/a",
+                            "NextElapseUSecMonotonic": "infinity",
+                        },
+                    ]
+                    services = [
+                        {
+                            "Id": "mono.service",
+                            "ExecMainStartTimestampMonotonic": "20000000",
+                            "ExecMainExitTimestampMonotonic": "13500000",
+                        }
+                    ]
+                    timer_metrics = mod.build_timer_metrics(
+                        timers,
+                        services,
+                        {},
+                        prev_durations={"mono.service": 12.5},
+                        now_epoch=1700000000.0,
+                        now_monotonic=300.0,
+                    )
+                    by_timer = {t["timer"]: t for t in timer_metrics}
+                    self.assertEqual(by_timer["mono.timer"]["next_elapse"], 1700000300)
+                    self.assertAlmostEqual(by_timer["mono.timer"]["duration"], 12.5)
+                    self.assertEqual(by_timer["mono.timer"]["healthy"], 1)
+                    self.assertEqual(by_timer["both.timer"]["next_elapse"], 1700000300)
+                    self.assertEqual(by_timer["stopped.timer"]["healthy"], 2)
+                    self.assertEqual(by_timer["stopped.timer"]["next_elapse"], 0)
+
+                def test_load_state_v1_and_v2(self):
+                    import json
+                    import tempfile
+                    from pathlib import Path
+
+                    with tempfile.TemporaryDirectory() as tmp:
+                        v1_path = Path(tmp) / "v1.json"
+                        v1_path.write_text(
+                            json.dumps({"foo.service": {"invocation_id": "abc"}}),
+                            encoding="utf-8",
+                        )
+                        failed_v1, durations_v1 = mod.load_state(v1_path)
+                        self.assertEqual(failed_v1, {"foo.service": {"invocation_id": "abc"}})
+                        self.assertEqual(durations_v1, {})
+
+                        v2_path = Path(tmp) / "v2.json"
+                        v2_path.write_text(
+                            json.dumps(
+                                {
+                                    "version": 2,
+                                    "failed_units": {"bar.service": {"invocation_id": "def"}},
+                                    "last_durations": {"backup.service": 42.25},
+                                }
+                            ),
+                            encoding="utf-8",
+                        )
+                        failed_v2, durations_v2 = mod.load_state(v2_path)
+                        self.assertEqual(failed_v2, {"bar.service": {"invocation_id": "def"}})
+                        self.assertEqual(durations_v2, {"backup.service": 42.25})
+
 
             suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestSystemdUnitHealth)
             result = unittest.TextTestRunner(verbosity=2).run(suite)

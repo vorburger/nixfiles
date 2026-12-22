@@ -1213,10 +1213,16 @@ in
                     and (.dashboard.panels[] | select(.id == 21) |
                       .type == "table"
                       and (.targets | any(.[]; .expr | contains("systemd_timer_unit_healthy")))
-                      and (.targets | any(.[]; .expr | contains("systemd_timer_last_trigger_timestamp_seconds"))))
+                      and (.targets | any(.[]; .expr | contains("systemd_timer_last_trigger_timestamp_seconds")))
+                      and (.targets | all(.[]; .expr | contains("by (instance, timer, unit)")))
+                      and (.fieldConfig.overrides | any(.[]; .matcher.options == "Last Duration" and any(.properties[]; .id == "unit" and .value == "dtdurations"))))
+                    and (.dashboard.panels[] | select(.id == 22) |
+                      .type == "timeseries" and (.targets[0].expr | contains("systemd_timer_last_duration_seconds")))
+                    and (.dashboard.panels[] | select(.id == 23) |
+                      .type == "timeseries" and (.targets[0].expr | contains("changes(systemd_timer_last_trigger_timestamp_seconds")))
                     and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~`''${instance:regex}:.*`")))
                   ' >/dev/null; then
-                    echo "Systemd dashboard failed checks for Failed Systemd Units, removed panel 8, Per-Service Resources panels 10-19, Timers panels 20-21, or multi-host instance filter" >&2
+                    echo "Systemd dashboard failed checks for Failed Systemd Units, removed panel 8, Per-Service Resources panels 10-19, Timers panels 20-23, or multi-host instance filter" >&2
                     echo "$systemd_json" >&2
                     exit 1
                   fi
@@ -1287,12 +1293,16 @@ in
                     and (.dashboard.panels[] | select(.id == 13) | .type == "stat" and (.targets[0].expr | contains("backup_offsite_last_check_timestamp_seconds")))
                     and (.dashboard.panels[] | select(.id == 14) | .type == "stat" and (.targets[0].expr | contains("backup_offsite_repo_size_bytes")))
                     and (.dashboard.panels[] | select(.id == 15) | .type == "stat" and (.targets[0].expr | contains("backup_offsite_last_run_success")))
-                    and (.dashboard.panels[] | select(.id == 16) | .type == "table" and (.targets | any(.[]; .expr | contains("backup_offsite_snapshots_count"))))
+                    and (.dashboard.panels[] | select(.id == 16) |
+                      .type == "table"
+                      and (.targets | any(.[]; .expr | contains("backup_offsite_snapshots_count")))
+                      and (.fieldConfig.overrides | any(.[]; .matcher.options == "Last Duration" and any(.properties[]; .id == "unit" and .value == "dtdurations"))))
                     and (.dashboard.panels[] | select(.id == 17) | .type == "timeseries" and (.targets | any(.[]; .expr | contains("backup_offsite_repo_size_bytes"))))
                     and (.dashboard.panels[] | select(.id == 18) | .type == "timeseries" and (.targets[0].expr | contains("backup_offsite_data_added_bytes")))
+                    and (.dashboard.panels[] | select(.id == 19) | .type == "timeseries" and (.targets[0].expr | contains("backup_offsite_duration_seconds")))
                     and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~`''${instance:regex}:.*`")))
                   ' >/dev/null; then
-                    echo "ZFS dashboard failed checks for ARC capacityLineOverride, SMART panel 8 queries, Vdev Errors panel 9, Last Scrub Age panel 10, Offsite Backups panels 11-18, or multi-host instance filter" >&2
+                    echo "ZFS dashboard failed checks for ARC capacityLineOverride, SMART panel 8 queries, Vdev Errors panel 9, Last Scrub Age panel 10, Offsite Backups panels 11-19, or multi-host instance filter" >&2
                     echo "$zfs_json" >&2
                     exit 1
                   fi

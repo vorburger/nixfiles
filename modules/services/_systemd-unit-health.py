@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -29,8 +31,40 @@ SHOW_PROPERTIES = (
 )
 
 TIMER_SHOW_PROPERTIES = (
-    "Id,LoadState,ActiveState,SubState,Unit,LastTriggerUSec,NextElapseUSecRealtime"
+    "Id,LoadState,ActiveState,SubState,Unit,"
+    "LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic"
 )
+
+_TIMESPAN_TOKEN_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(months?|years?|weeks?|days?|hours?|min|msec|ms|usec|us|µs|sec|s|y|w|d|h|m)\b",
+    re.IGNORECASE,
+)
+
+_TIMESPAN_UNIT_SECONDS = {
+    "y": 365.25 * 86400,
+    "year": 365.25 * 86400,
+    "years": 365.25 * 86400,
+    "month": 30.4375 * 86400,
+    "months": 30.4375 * 86400,
+    "w": 7 * 86400,
+    "week": 7 * 86400,
+    "weeks": 7 * 86400,
+    "d": 86400,
+    "day": 86400,
+    "days": 86400,
+    "h": 3600,
+    "hour": 3600,
+    "hours": 3600,
+    "min": 60,
+    "m": 60,
+    "s": 1.0,
+    "sec": 1.0,
+    "ms": 1e-3,
+    "msec": 1e-3,
+    "us": 1e-6,
+    "usec": 1e-6,
+    "µs": 1e-6,
+}
 
 
 def parse_systemctl_show(output: str) -> list[dict[str, str]]:
@@ -74,10 +108,34 @@ def parse_unix_timestamp(value: str | None) -> int:
     return max(0, ts)
 
 
+def parse_monotonic_timespan_seconds(value: str | None) -> float:
+    """Parse systemd NextElapseUSecMonotonic (format_timespan text or raw µs integer) into seconds."""
+    if not value:
+        return 0.0
+    text = value.strip()
+    if not text or text.lower() in ("0", "n/a", "infinity"):
+        return 0.0
+    if text.isdigit():
+        return int(text) / 1_000_000.0
+    total = 0.0
+    matched = False
+    for match in _TIMESPAN_TOKEN_RE.finditer(text):
+        matched = True
+        amount = float(match.group(1))
+        unit = match.group(2).lower()
+        total += amount * _TIMESPAN_UNIT_SECONDS[unit]
+    if not matched or total <= 0:
+        return 0.0
+    return total
+
+
 def build_timer_metrics(
     timers: list[dict[str, str]],
     services: list[dict[str, str]],
     failed_units: dict[str, dict[str, str]],
+    prev_durations: dict[str, float] | None = None,
+    now_epoch: float | None = None,
+    now_monotonic: float | None = None,
 ) -> list[dict[str, Any]]:
     """Correlate loaded timer units with their target services and persistent failure state."""
     service_by_id = {u.get("Id", ""): u for u in services if u.get("Id")}
@@ -92,7 +150,18 @@ def build_timer_metrics(
             unit = timer_id.removesuffix(".timer") + ".service"
 
         last_trigger = parse_unix_timestamp(timer.get("LastTriggerUSec"))
-        next_elapse = parse_unix_timestamp(timer.get("NextElapseUSecRealtime"))
+        realtime_next = parse_unix_timestamp(timer.get("NextElapseUSecRealtime"))
+        mono_sec = parse_monotonic_timespan_seconds(
+            timer.get("NextElapseUSecMonotonic")
+        )
+        if mono_sec > 0:
+            epoch = time.time() if now_epoch is None else now_epoch
+            mono = time.monotonic() if now_monotonic is None else now_monotonic
+            mono_next = max(0, int(epoch - mono + mono_sec))
+        else:
+            mono_next = 0
+        candidates = [ts for ts in (realtime_next, mono_next) if ts > 0]
+        next_elapse = min(candidates) if candidates else 0
 
         duration: float | None = None
         svc = service_by_id.get(unit)
@@ -101,10 +170,17 @@ def build_timer_metrics(
             exit_mono = _parse_int(svc.get("ExecMainExitTimestampMonotonic"))
             if start_mono > 0 and exit_mono > 0 and exit_mono >= start_mono:
                 duration = (exit_mono - start_mono) / 1_000_000.0
+        if duration is None and prev_durations and unit in prev_durations:
+            duration = prev_durations[unit]
 
-        healthy = (
-            0 if (unit in failed_units or timer.get("ActiveState") == "failed") else 1
-        )
+        active_state = timer.get("ActiveState", "")
+        if unit in failed_units or active_state == "failed":
+            healthy = 0
+        elif active_state == "active":
+            healthy = 1
+        else:
+            healthy = 2
+
         results.append(
             {
                 "timer": timer_id,
@@ -182,7 +258,7 @@ def format_prometheus_metrics(
     if timers:
         lines.extend(
             [
-                "# HELP systemd_timer_unit_healthy Whether a systemd timer and its target service are healthy (1 = healthy, 0 = failed).",
+                "# HELP systemd_timer_unit_healthy Whether a systemd timer and its target service are healthy (1 = healthy, 0 = failed, 2 = inactive).",
                 "# TYPE systemd_timer_unit_healthy gauge",
             ]
         )
@@ -339,23 +415,11 @@ def write_atomic(path: Path, content: str, mode: int | None = None) -> None:
     os.replace(tmp_path, path)
 
 
-def load_state(state_path: Path) -> dict[str, dict[str, str]]:
-    """Load persisted failed unit state from JSON, returning {} if missing/corrupt."""
-    try:
-        raw: Any = json.loads(state_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, json.JSONDecodeError) as exc:
-        print(
-            f"systemd-unit-health: ignoring unreadable state {state_path}: {exc}",
-            file=sys.stderr,
-        )
-        return {}
-
-    if not isinstance(raw, dict):
+def _parse_failed_units_map(raw_map: Any) -> dict[str, dict[str, str]]:
+    if not isinstance(raw_map, dict):
         return {}
     state: dict[str, dict[str, str]] = {}
-    for key, val in raw.items():
+    for key, val in raw_map.items():
         if isinstance(key, str) and isinstance(val, dict):
             inv_id = val.get("invocation_id", "")
             if isinstance(inv_id, str):
@@ -363,22 +427,76 @@ def load_state(state_path: Path) -> dict[str, dict[str, str]]:
     return state
 
 
+def load_state(state_path: Path) -> tuple[dict[str, dict[str, str]], dict[str, float]]:
+    """Load persisted failed unit and timer duration state from JSON (v2 or legacy v1)."""
+    try:
+        raw: Any = json.loads(state_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, {}
+    except (OSError, json.JSONDecodeError) as exc:
+        print(
+            f"systemd-unit-health: ignoring unreadable state {state_path}: {exc}",
+            file=sys.stderr,
+        )
+        return {}, {}
+
+    if not isinstance(raw, dict):
+        return {}, {}
+
+    if "failed_units" in raw and isinstance(raw["failed_units"], dict):
+        failed = _parse_failed_units_map(raw["failed_units"])
+        durations: dict[str, float] = {}
+        raw_durations = raw.get("last_durations")
+        if isinstance(raw_durations, dict):
+            for key, val in raw_durations.items():
+                if (
+                    isinstance(key, str)
+                    and isinstance(val, (int, float))
+                    and not isinstance(val, bool)
+                    and math.isfinite(val)
+                    and val >= 0
+                ):
+                    durations[key] = float(val)
+        return failed, durations
+
+    return _parse_failed_units_map(raw), {}
+
+
 def run_once(
     systemctl_bin: str,
     output_path: Path,
     state_path: Path,
     prev_failed: dict[str, dict[str, str]],
-) -> dict[str, dict[str, str]]:
+    prev_durations: dict[str, float] | None = None,
+) -> tuple[dict[str, dict[str, str]], dict[str, float]]:
     """Collect current systemd state, update tracker, and atomically write outputs."""
     units = collect_units(systemctl_bin)
     raw_timers = collect_timers(systemctl_bin)
     next_failed = update_failed_units(units, prev_failed)
-    timer_metrics = build_timer_metrics(raw_timers, units, next_failed)
     now = time.time()
+    now_mono = time.monotonic()
+    timer_metrics = build_timer_metrics(
+        raw_timers,
+        units,
+        next_failed,
+        prev_durations=prev_durations,
+        now_epoch=now,
+        now_monotonic=now_mono,
+    )
+    next_durations = {
+        t["unit"]: float(t["duration"])
+        for t in timer_metrics
+        if t.get("duration") is not None
+    }
     metrics_text = format_prometheus_metrics(next_failed, now, timers=timer_metrics)
-    write_atomic(state_path, json.dumps(next_failed, sort_keys=True) + "\n")
+    state_payload = {
+        "version": 2,
+        "failed_units": next_failed,
+        "last_durations": next_durations,
+    }
+    write_atomic(state_path, json.dumps(state_payload, sort_keys=True) + "\n")
     write_atomic(output_path, metrics_text, mode=0o644)
-    return next_failed
+    return next_failed, next_durations
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -417,15 +535,17 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    prev_failed = load_state(args.state)
+    prev_failed, prev_durations = load_state(args.state)
 
     if args.once:
-        run_once(args.systemctl, args.output, args.state, prev_failed)
+        run_once(args.systemctl, args.output, args.state, prev_failed, prev_durations)
         return 0
 
     while not stop_event.is_set():
         try:
-            prev_failed = run_once(args.systemctl, args.output, args.state, prev_failed)
+            prev_failed, prev_durations = run_once(
+                args.systemctl, args.output, args.state, prev_failed, prev_durations
+            )
         except Exception as exc:  # noqa: BLE001
             print(
                 f"systemd-unit-health: collection failed: {exc}",

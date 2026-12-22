@@ -2057,25 +2057,25 @@ in
         targets = [
           (mkTarget {
             refId = "A";
-            expr = "max by (timer, unit) (systemd_timer_unit_healthy{${hostSel}})";
+            expr = "min by (instance, timer, unit) (systemd_timer_unit_healthy{${hostSel}})";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "B";
-            expr = "max by (timer, unit) (systemd_timer_last_trigger_timestamp_seconds{${hostSel}} > 0) * 1000";
+            expr = "max by (instance, timer, unit) (systemd_timer_last_trigger_timestamp_seconds{${hostSel}} > 0) * 1000";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "C";
-            expr = "max by (timer, unit) (systemd_timer_next_elapse_timestamp_seconds{${hostSel}} > 0) * 1000";
+            expr = "max by (instance, timer, unit) (systemd_timer_next_elapse_timestamp_seconds{${hostSel}} > 0) * 1000";
             instant = true;
             format = "table";
           })
           (mkTarget {
             refId = "D";
-            expr = "max by (timer, unit) (systemd_timer_last_duration_seconds{${hostSel}})";
+            expr = "max by (instance, timer, unit) (systemd_timer_last_duration_seconds{${hostSel}})";
             instant = true;
             format = "table";
           })
@@ -2092,6 +2092,7 @@ in
                 Time = true;
               };
               renameByName = {
+                instance = "Host";
                 timer = "Timer";
                 unit = "Target Service";
                 "Value #A" = "Status";
@@ -2119,13 +2120,57 @@ in
                     color = "red";
                     index = 1;
                   };
+                  "2" = {
+                    text = "Inactive";
+                    color = "text";
+                    index = 2;
+                  };
                 };
               }
             ])
           ])
           (fieldOverride "Last Run" [ (prop "unit" "dateTimeFromNow") ])
           (fieldOverride "Next Run" [ (prop "unit" "dateTimeFromNow") ])
-          (fieldOverride "Last Duration" [ (prop "unit" "s") ])
+          (fieldOverride "Last Duration" [ (prop "unit" "dtdurations") ])
+        ];
+      })
+      (mkTimeseries {
+        id = 22;
+        title = "Timer Run Duration Trend";
+        description = "Last completed execution duration per timer target service over time (step-after line; preserved while a new run is in progress).";
+        x = 0;
+        y = 70;
+        w = 12;
+        h = 8;
+        unit = "dtdurations";
+        min = 0;
+        lineInterpolation = "stepAfter";
+        targets = [
+          (mkTarget {
+            expr = "max by (instance, unit) (systemd_timer_last_duration_seconds{${hostSel}})";
+            legendFormat = "{{unit}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 23;
+        title = "Timer Runs Started Over Time";
+        description = "Discrete timer trigger events over the selected time range (shows when each scheduled timer fired).";
+        x = 12;
+        y = 70;
+        w = 12;
+        h = 8;
+        unit = "short";
+        min = 0;
+        decimals = 0;
+        drawStyle = "bars";
+        fillOpacity = 80;
+        spanNulls = false;
+        targets = [
+          (mkTarget {
+            expr = "max by (instance, unit) (changes(systemd_timer_last_trigger_timestamp_seconds{${hostSel}}[$__rate_interval]) > 0)";
+            legendFormat = "{{unit}}";
+          })
         ];
       })
     ];
@@ -3016,7 +3061,7 @@ in
           (fieldOverride "Stored Size" [ (prop "unit" "bytes") ])
           (fieldOverride "Restore Size" [ (prop "unit" "bytes") ])
           (fieldOverride "Last Added" [ (prop "unit" "bytes") ])
-          (fieldOverride "Last Duration" [ (prop "unit" "s") ])
+          (fieldOverride "Last Duration" [ (prop "unit" "dtdurations") ])
         ];
       })
       (mkTimeseries {
@@ -3056,6 +3101,23 @@ in
         targets = [
           (mkTarget {
             expr = "backup_offsite_data_added_bytes{${hostSel}}";
+            legendFormat = "{{repo}}";
+          })
+        ];
+      })
+      (mkTimeseries {
+        id = 19;
+        title = "Offsite Backup Duration Over Time";
+        x = 0;
+        y = 46;
+        w = 24;
+        h = 7;
+        unit = "dtdurations";
+        min = 0;
+        lineInterpolation = "stepAfter";
+        targets = [
+          (mkTarget {
+            expr = "backup_offsite_duration_seconds{${hostSel}}";
             legendFormat = "{{repo}}";
           })
         ];
