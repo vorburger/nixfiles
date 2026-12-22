@@ -129,6 +129,21 @@ def parse_monotonic_timespan_seconds(value: str | None) -> float:
     return total
 
 
+def is_service_running(svc: dict[str, str] | None) -> bool:
+    """Return True iff the systemd service unit is actively executing right now.
+
+    Distinguishes active/running daemons and activating/deactivating oneshots
+    from RemainAfterExit=yes services sitting idle in active/exited (e.g. power.service).
+    """
+    if not svc:
+        return False
+    active = svc.get("ActiveState", "")
+    sub = svc.get("SubState", "")
+    return active in ("activating", "deactivating", "reloading") or (
+        active == "active" and sub == "running"
+    )
+
+
 def build_timer_metrics(
     timers: list[dict[str, str]],
     services: list[dict[str, str]],
@@ -139,6 +154,7 @@ def build_timer_metrics(
 ) -> list[dict[str, Any]]:
     """Correlate loaded timer units with their target services and persistent failure state."""
     service_by_id = {u.get("Id", ""): u for u in services if u.get("Id")}
+    mono = time.monotonic() if now_monotonic is None else now_monotonic
     results: list[dict[str, Any]] = []
 
     for timer in timers:
@@ -156,7 +172,6 @@ def build_timer_metrics(
         )
         if mono_sec > 0:
             epoch = time.time() if now_epoch is None else now_epoch
-            mono = time.monotonic() if now_monotonic is None else now_monotonic
             mono_next = max(0, int(epoch - mono + mono_sec))
         else:
             mono_next = 0
@@ -164,17 +179,29 @@ def build_timer_metrics(
         next_elapse = min(candidates) if candidates else 0
 
         duration: float | None = None
+        running_duration: float | None = None
         svc = service_by_id.get(unit)
+        running = is_service_running(svc)
         if svc:
             start_mono = _parse_int(svc.get("ExecMainStartTimestampMonotonic"))
             exit_mono = _parse_int(svc.get("ExecMainExitTimestampMonotonic"))
             if start_mono > 0 and exit_mono > 0 and exit_mono >= start_mono:
                 duration = (exit_mono - start_mono) / 1_000_000.0
+            if running:
+                state_chg_mono = _parse_int(svc.get("StateChangeTimestampMonotonic"))
+                if svc.get("ActiveState") == "activating":
+                    run_start_mono = max(start_mono, state_chg_mono)
+                else:
+                    run_start_mono = start_mono if start_mono > 0 else state_chg_mono
+                if run_start_mono > 0:
+                    running_duration = max(0.0, mono - (run_start_mono / 1_000_000.0))
         if duration is None and prev_durations and unit in prev_durations:
             duration = prev_durations[unit]
 
         active_state = timer.get("ActiveState", "")
-        if unit in failed_units or active_state == "failed":
+        if running:
+            healthy = 4 if unit in failed_units else 3
+        elif unit in failed_units or active_state == "failed":
             healthy = 0
         elif active_state == "active":
             healthy = 1
@@ -188,6 +215,7 @@ def build_timer_metrics(
                 "last_trigger": last_trigger,
                 "next_elapse": next_elapse,
                 "duration": duration,
+                "running_duration": running_duration,
                 "healthy": healthy,
             }
         )
@@ -258,7 +286,7 @@ def format_prometheus_metrics(
     if timers:
         lines.extend(
             [
-                "# HELP systemd_timer_unit_healthy Whether a systemd timer and its target service are healthy (1 = healthy, 0 = failed, 2 = inactive).",
+                "# HELP systemd_timer_unit_healthy Whether a systemd timer and its target service are healthy (0 = failed, 1 = healthy, 2 = inactive, 3 = running, 4 = retrying after failure).",
                 "# TYPE systemd_timer_unit_healthy gauge",
             ]
         )
@@ -308,6 +336,21 @@ def format_prometheus_metrics(
                 unit_lbl = escape_label_value(t["unit"])
                 lines.append(
                     f'systemd_timer_last_duration_seconds{{timer="{timer_lbl}",unit="{unit_lbl}"}} {float(t["duration"]):.3f}'
+                )
+
+        running_timers = [t for t in timers if t.get("running_duration") is not None]
+        if running_timers:
+            lines.extend(
+                [
+                    "# HELP systemd_timer_running_duration_seconds Elapsed execution time in seconds for a currently running timer target service.",
+                    "# TYPE systemd_timer_running_duration_seconds gauge",
+                ]
+            )
+            for t in running_timers:
+                timer_lbl = escape_label_value(t["timer"])
+                unit_lbl = escape_label_value(t["unit"])
+                lines.append(
+                    f'systemd_timer_running_duration_seconds{{timer="{timer_lbl}",unit="{unit_lbl}"}} {float(t["running_duration"]):.3f}'
                 )
 
     lines.extend(

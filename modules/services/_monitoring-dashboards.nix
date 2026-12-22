@@ -2106,6 +2106,12 @@ in
             instant = true;
             format = "table";
           })
+          (mkTarget {
+            refId = "E";
+            expr = "max by (instance, timer, unit) (systemd_timer_running_duration_seconds{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
         ];
         transformations = [
           {
@@ -2118,6 +2124,16 @@ in
               excludeByName = {
                 Time = true;
               };
+              indexByName = {
+                instance = 0;
+                timer = 1;
+                unit = 2;
+                "Value #A" = 3;
+                "Value #E" = 4;
+                "Value #B" = 5;
+                "Value #D" = 6;
+                "Value #C" = 7;
+              };
               renameByName = {
                 instance = "Host";
                 timer = "Timer";
@@ -2126,6 +2142,7 @@ in
                 "Value #B" = "Last Run";
                 "Value #C" = "Next Run";
                 "Value #D" = "Last Duration";
+                "Value #E" = "Running For";
               };
             };
           }
@@ -2152,6 +2169,16 @@ in
                     color = "text";
                     index = 2;
                   };
+                  "3" = {
+                    text = "Running";
+                    color = "blue";
+                    index = 3;
+                  };
+                  "4" = {
+                    text = "Retrying";
+                    color = "orange";
+                    index = 4;
+                  };
                 };
               }
             ])
@@ -2159,6 +2186,7 @@ in
           (fieldOverride "Last Run" [ (prop "unit" "dateTimeFromNow") ])
           (fieldOverride "Next Run" [ (prop "unit" "dateTimeFromNow") ])
           (fieldOverride "Last Duration" [ (prop "unit" "dtdurations") ])
+          (fieldOverride "Running For" [ (prop "unit" "dtdurations") ])
         ]
         ++ grafitoUnitLinkOverride "Target Service" "-24h";
       })

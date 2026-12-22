@@ -596,6 +596,130 @@ in
                         self.assertEqual(failed_v2, {"bar.service": {"invocation_id": "def"}})
                         self.assertEqual(durations_v2, {"backup.service": 42.25})
 
+                def test_running_and_retrying_and_remain_after_exit(self):
+                    timers = [
+                        {
+                            "Id": "oneshot-running.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "oneshot-running.service",
+                            "LastTriggerUSec": "@1700000000",
+                            "NextElapseUSecRealtime": "@1700086400",
+                        },
+                        {
+                            "Id": "execstartpre.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "execstartpre.service",
+                            "LastTriggerUSec": "@1700000000",
+                            "NextElapseUSecRealtime": "@1700086400",
+                        },
+                        {
+                            "Id": "retrying.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "retrying.service",
+                            "LastTriggerUSec": "@1700000000",
+                            "NextElapseUSecRealtime": "@1700086400",
+                        },
+                        {
+                            "Id": "remain-after-exit.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "remain-after-exit.service",
+                            "LastTriggerUSec": "@1700000000",
+                            "NextElapseUSecRealtime": "@1700086400",
+                        },
+                        {
+                            "Id": "simple-running.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "simple-running.service",
+                            "LastTriggerUSec": "@1700000000",
+                            "NextElapseUSecRealtime": "@1700086400",
+                        },
+                    ]
+                    services = [
+                        {
+                            "Id": "oneshot-running.service",
+                            "ActiveState": "activating",
+                            "SubState": "start",
+                            "ExecMainStartTimestampMonotonic": "250000000",
+                            "ExecMainExitTimestampMonotonic": "100000000",
+                            "StateChangeTimestampMonotonic": "249000000",
+                        },
+                        {
+                            "Id": "execstartpre.service",
+                            "ActiveState": "activating",
+                            "SubState": "start-pre",
+                            "ExecMainStartTimestampMonotonic": "100000000",
+                            "ExecMainExitTimestampMonotonic": "100000000",
+                            "StateChangeTimestampMonotonic": "280000000",
+                        },
+                        {
+                            "Id": "retrying.service",
+                            "ActiveState": "activating",
+                            "SubState": "start",
+                            "ExecMainStartTimestampMonotonic": "290000000",
+                            "ExecMainExitTimestampMonotonic": "100000000",
+                            "StateChangeTimestampMonotonic": "289000000",
+                        },
+                        {
+                            "Id": "remain-after-exit.service",
+                            "ActiveState": "active",
+                            "SubState": "exited",
+                            "ExecMainStartTimestampMonotonic": "100000000",
+                            "ExecMainExitTimestampMonotonic": "102000000",
+                            "StateChangeTimestampMonotonic": "102000000",
+                        },
+                        {
+                            "Id": "simple-running.service",
+                            "ActiveState": "active",
+                            "SubState": "running",
+                            "ExecMainStartTimestampMonotonic": "270000000",
+                            "ExecMainExitTimestampMonotonic": "0",
+                            "StateChangeTimestampMonotonic": "270000000",
+                        },
+                    ]
+                    failed = {"retrying.service": {"invocation_id": "prev-fail"}}
+                    timer_metrics = mod.build_timer_metrics(
+                        timers,
+                        services,
+                        failed,
+                        prev_durations={"oneshot-running.service": 45.0},
+                        now_epoch=1700000300.0,
+                        now_monotonic=300.0,
+                    )
+                    by_timer = {t["timer"]: t for t in timer_metrics}
+
+                    self.assertEqual(by_timer["oneshot-running.timer"]["healthy"], 3)
+                    self.assertAlmostEqual(by_timer["oneshot-running.timer"]["duration"], 45.0)
+                    self.assertAlmostEqual(by_timer["oneshot-running.timer"]["running_duration"], 50.0)
+
+                    self.assertEqual(by_timer["execstartpre.timer"]["healthy"], 3)
+                    self.assertAlmostEqual(by_timer["execstartpre.timer"]["running_duration"], 20.0)
+
+                    self.assertEqual(by_timer["retrying.timer"]["healthy"], 4)
+                    self.assertAlmostEqual(by_timer["retrying.timer"]["running_duration"], 10.0)
+
+                    self.assertFalse(mod.is_service_running(services[3]))
+                    self.assertEqual(by_timer["remain-after-exit.timer"]["healthy"], 1)
+                    self.assertIsNone(by_timer["remain-after-exit.timer"]["running_duration"])
+
+                    self.assertTrue(mod.is_service_running(services[4]))
+                    self.assertEqual(by_timer["simple-running.timer"]["healthy"], 3)
+                    self.assertAlmostEqual(by_timer["simple-running.timer"]["running_duration"], 30.0)
+
+                    output = mod.format_prometheus_metrics(failed, 1700000300.0, timers=timer_metrics)
+                    self.assertIn(
+                        'systemd_timer_running_duration_seconds{timer="oneshot-running.timer",unit="oneshot-running.service"} 50.000',
+                        output,
+                    )
+                    self.assertIn(
+                        'systemd_timer_unit_healthy{timer="retrying.timer",unit="retrying.service"} 4',
+                        output,
+                    )
+
 
             suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestSystemdUnitHealth)
             result = unittest.TextTestRunner(verbosity=2).run(suite)

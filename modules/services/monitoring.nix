@@ -1227,8 +1227,10 @@ in
                       .type == "table"
                       and (.targets | any(.[]; .expr | contains("systemd_timer_unit_healthy")))
                       and (.targets | any(.[]; .expr | contains("systemd_timer_last_trigger_timestamp_seconds")))
+                      and (.targets | any(.[]; .expr | contains("systemd_timer_running_duration_seconds")))
                       and (.targets | all(.[]; .expr | contains("by (instance, timer, unit)")))
                       and (.fieldConfig.overrides | any(.[]; .matcher.options == "Last Duration" and any(.properties[]; .id == "unit" and .value == "dtdurations")))
+                      and (.fieldConfig.overrides | any(.[]; .matcher.options == "Running For" and any(.properties[]; .id == "unit" and .value == "dtdurations")))
                       and (.fieldConfig.overrides | any(.[]; .matcher.options == "Target Service" and any(.properties[]; .id == "links" and any(.value[]; .url | contains("logs.home.vorburger.ch/?unit="))))))
                     and (.dashboard.panels[] | select(.id == 22) |
                       .type == "timeseries" and (.targets[0].expr | contains("systemd_timer_last_duration_seconds")))
