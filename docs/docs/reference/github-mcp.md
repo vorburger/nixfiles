@@ -63,7 +63,7 @@ At the same time, neither Fine-Grained PATs nor GitHub Apps can write (file issu
 
 Defined in `modules/tools/antigravity.nix`:
 
-- **RAM-only secret injection (`github-mcp-server-wrapper`)**: Instead of interpolating the plaintext token into `~/.gemini/config/mcp_config.json`, `mcp_config.json` executes `github-mcp-server-wrapper`. At launch, the wrapper reads `/run/secrets/github-mcp-pat` directly from tmpfs RAM, exports `GITHUB_PERSONAL_ACCESS_TOKEN` and `GITHUB_TOOLSETS="default,actions,discussions"`, and `exec`s `github-mcp-server stdio`. No plaintext PAT is ever written to persistent disk.
+- **RAM-only secret injection (`github-mcp-server-wrapper`)**: Instead of interpolating the plaintext token into `~/.gemini/config/mcp_config.json`, `mcp_config.json` executes `github-mcp-server-wrapper`. At launch, the wrapper reads `/run/secrets/github-mcp-pat` directly from tmpfs RAM, exports `GITHUB_PERSONAL_ACCESS_TOKEN` and `GITHUB_TOOLSETS="default,actions,discussions"`, and `exec`s `github-mcp-server stdio --features=mcp_apps_disable_form_deferral` (see [MCP Apps Form Deferral Workaround](#mcp-apps-form-deferral-workaround)). No plaintext PAT is ever written to persistent disk.
 - **Why local stdio instead of remote MCP**: GitHub's remote MCP endpoint (`https://api.githubcopilot.com/mcp/`) does not support OAuth Dynamic Client Registration (RFC 7591) and drops raw-PAT SSE stream subscriptions with `session not found`. Local stdio works reliably across all hosts.
 - **Scoped HTTPS Git credential helper (`git-credential-github-agent`)**: Configured via Home Manager `xdg.configFile."git/config"` (`~/.config/git/config`) with `useHttpPath = true` for `https://github.com`, registering the helper only under `[credential "https://github.com/vorburger-agent"]`. It reuses `/run/secrets/github-mcp-pat` directly from tmpfs RAM (no extra SSH key or secret to manage) and enforces defense-in-depth checks in the script itself: only `get` requests for `protocol=https`, `host=github.com`, and `path=vorburger-agent/*` receive credentials; all other hosts, paths (including `vorburger/*` and lookalikes like `vorburger-agent-evil/*`), and `store`/`erase` operations return nothing. Personal SSH pushes to `vorburger/*` remain YubiKey-protected.
 
@@ -77,6 +77,12 @@ Defined in `modules/tools/antigravity.nix`:
   - Offline / network failures exit `0` to avoid false alarms.
   - Parses the `github-authentication-token-expiration` response header from `https://api.github.com/user`.
   - Triggers a desktop notification (`notify-send`) and exits `1` (visible via `systemctl --user --failed`) if the token returns `HTTP 401` or has `<= 14 days` remaining.
+
+### MCP Apps Form Deferral Workaround
+
+- **Root cause**: `github-mcp-server` 1.14.0+ enables MCP Apps (SEP-1865) interactive form deferral by default whenever the client advertises `io.modelcontextprotocol/ui`. Write tools (`issue_write`, `create_pull_request`, `update_pull_request`) return an embedded `ui://` HTML form (`ui://github-mcp-server/issue-write`, etc.) instead of executing immediately. Antigravity advertises `io.modelcontextprotocol/ui` during the stdio handshake, but fails to render the form for lazy-loaded `call_mcp_tool` invocations (and reports no resources via `list_resources`), surfacing the deferral message as a tool error and deadlocking the operation.
+- **Workaround**: `modules/tools/antigravity.nix` passes `--features=mcp_apps_disable_form_deferral` to `github-mcp-server stdio`, which causes `shouldDeferToForm()` to return `false` so write tools execute directly via the GitHub API as `@vorburger-agent`. Explicit human confirmation in chat before any GitHub write operation remains enforced by the `github-agent` skill and `AGENTS.md`.
+- **Re-check / removal criteria**: Once Antigravity reliably renders MCP App `ui://` interactive forms for lazy `call_mcp_tool` calls (for example, `issue_write`), remove `--features=mcp_apps_disable_form_deferral` from `modules/tools/antigravity.nix` and re-test creating an issue.
 
 ## Token Rotation
 

@@ -54,7 +54,11 @@ in
                 GITHUB_PERSONAL_ACCESS_TOKEN="$(tr -d '\n\r ' < "$secret_file")"
                 export GITHUB_PERSONAL_ACCESS_TOKEN
                 export GITHUB_TOOLSETS="default,actions,discussions"
-                exec github-mcp-server stdio "$@"
+                # Workaround: disable MCP Apps interactive form deferral so write tools
+                # (issue_write, create_pull_request, update_pull_request) execute directly
+                # instead of returning an unrendered ui:// form in Antigravity.
+                # See docs/docs/reference/github-mcp.md#mcp-apps-form-deferral-workaround
+                exec github-mcp-server stdio --features=mcp_apps_disable_form_deferral "$@"
               '';
             };
 
