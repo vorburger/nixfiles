@@ -73,6 +73,7 @@ mkHost {
         services.nixarr.enable = !vmTest;
         services.cve-report = {
           enable = !vmTest;
+          nixprs = false;
           githubUpload = {
             enable = true;
             excludePackages = [ "linux" ];

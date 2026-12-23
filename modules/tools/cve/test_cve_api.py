@@ -166,9 +166,10 @@ class CveReportApiTests(unittest.TestCase):
             self.assertEqual(row["targets"], "flakes/bun:default, ixo, titan")
             self.assertEqual(row["description"], "Unbound DNS resolver overflow.")
             self.assertEqual(
-                row["pr_url"], "https://github.com/NixOS/nixpkgs/pull/599935"
+                row["pr_url"],
+                "https://github.com/NixOS/nixpkgs/pulls?q=is%3Apr+CVE-2026-133557",
             )
-            self.assertEqual(row["pr_label"], "PR #599935 (+1)")
+            self.assertEqual(row["pr_label"], "Search PRs")
             self.assertEqual(
                 row["tracker_url"],
                 "https://tracker.security.nixos.org/issues/NIXPKGS-2026-9999",
