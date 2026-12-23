@@ -17,7 +17,7 @@ The `services.enola` module configures a systemd service to run an [Enola](https
    - **Runtime Data Directory**: `/var/lib/enola/data/` (mode `0700`, owned by `enola:enola` on high-speed NVMe SSD).
 
 3. **Web Serving, Reverse Proxy & Passkey SSO (`vaish.home.vorburger.ch`)**:
-   - Caddy serves the frontend Single Page Application (SPA) static files from `/var/lib/enola/ui`.
+   - Caddy serves the frontend Single Page Application (SPA) static files from `/var/lib/enola/ui`, serving `/assets/*` directly without the `/index.html` fallback so missing hashed chunks after deploys return HTTP `404` instead of `200 text/html`.
    - When `services.tinyauth-extra.enable = true`, Caddy protects browser traffic via `(sso_auth)` (Tinyauth + Pocket ID Passkey SSO), stripping any client-supplied `Remote-*` headers before `forward_auth` injects verified `Remote-User`, `Remote-Name`, `Remote-Email`, and `Remote-Sub` headers, and drops `Remote-Groups` (`header_up -Remote-Groups`) before proxying to Enola.
    - API calls to `/v1/*` carrying an `X-API-Key` header bypass interactive `forward_auth` while still stripping all `Remote-*` headers so callers cannot forge proxy identities.
    - Caddy proxies `/v1/*`, `/widget/*`, and `/ws` (Voice WebSocket) to `127.0.0.1:2609` and injects `X-Origin-Secret` (`$ORIGIN_SECRET` from `/run/secrets/enola-origin-secret`) so Enola trusts the proxy headers and rejects unproxied local requests in production mode.

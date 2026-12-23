@@ -148,6 +148,10 @@ lib.recursiveUpdate secret {
                                 header_up -Remote-Groups
                               }
                             }
+                            handle /assets/* {
+                              root * ${config.services.enola.uiDir}
+                              file_server
+                            }
                             handle {
                               root * ${config.services.enola.uiDir}
                               try_files {path} /index.html
@@ -164,6 +168,10 @@ lib.recursiveUpdate secret {
                         reverse_proxy 127.0.0.1:${toString config.services.enola.port} {
                           header_up X-Origin-Secret {$ORIGIN_SECRET}
                         }
+                      }
+                      handle /assets/* {
+                        root * ${config.services.enola.uiDir}
+                        file_server
                       }
                       handle {
                         root * ${config.services.enola.uiDir}
