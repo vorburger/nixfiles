@@ -3931,7 +3931,7 @@ in
               (prop "links" [
                 {
                   title = "Open NVD / OSV Advisory";
-                  url = "\${__data.fields[\"URL\"]}";
+                  url = "\${__data.fields[\"URL\"]:raw}";
                   targetBlank = true;
                 }
               ])
@@ -3964,7 +3964,7 @@ in
               (prop "links" [
                 {
                   title = "NixOS Security Tracker";
-                  url = "\${__data.fields[\"TrackerURL\"]}";
+                  url = "\${__data.fields[\"TrackerURL\"]:raw}";
                   targetBlank = true;
                 }
               ])
@@ -3974,7 +3974,7 @@ in
               (prop "links" [
                 {
                   title = "Nixpkgs PR";
-                  url = "\${__data.fields[\"PRURL\"]}";
+                  url = "\${__data.fields[\"PRURL\"]:raw}";
                   targetBlank = true;
                 }
               ])
