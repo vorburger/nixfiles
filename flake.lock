@@ -634,11 +634,11 @@
       },
       "locked": {
         "dir": "dotfiles/home-manager",
-        "lastModified": 1797892252,
-        "narHash": "sha256-vWZVPtor/hh2h6UpCRh1Zc5skR5bivGXhu8OdH42MQo=",
+        "lastModified": 1798238975,
+        "narHash": "sha256-fatc7Ugy2a4VSEcGYphHuNW4XZ2VYHeRzmjxRK2BHXw=",
         "owner": "vorburger",
         "repo": "dotfiles",
-        "rev": "8e36fccbfe3fcf53fcb080c858061ee306580a1d",
+        "rev": "de4be2a86f059d0bf423ff6ef04732d13ed80cce",
         "type": "github"
       },
       "original": {
