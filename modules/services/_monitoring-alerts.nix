@@ -35,6 +35,19 @@ let
             };
           }
           {
+            alert = "SystemdServiceCrashLooping";
+            expr = ''floor(increase(systemd_service_restart_total{name=~".+\\.service"}[15m])) >= 3'';
+            for = "2m";
+            keep_firing_for = "2m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "Systemd service crash-looping: {{ $labels.name }}";
+              description = "Systemd service {{ $labels.name }} on {{ or $labels.host $labels.instance }} restarted {{ $value }} times in the last 15 minutes. Inspect logs with: journalctl -u {{ $labels.name }} -n 50 --no-pager";
+              __dashboardUid__ = "systemd";
+              __panelId__ = "18";
+            };
+          }
+          {
             alert = "ZfsPoolUnhealthy";
             expr = "zfs_pool_health != 0";
             for = "2m";
@@ -891,6 +904,129 @@ let
             # Resolved 2m after genuine recovery at t=8m
             eval_time = "10m";
             alertname = "SystemdUnitFailed";
+            exp_alerts = [ ];
+          }
+        ];
+      }
+      {
+        name = "systemd-service-crash-looping-fires";
+        interval = "1m";
+        input_series = [
+          {
+            series = ''systemd_service_restart_total{instance="127.0.0.1:9558",job="systemd",name="crashy.service"}'';
+            values = "0+0x15 1 2 3 4 5 6 7 8 9 10";
+          }
+          {
+            series = ''systemd_service_restart_total{instance="127.0.0.1:9558",job="systemd",name="hiccup.service"}'';
+            values = "0+0x15 1 2 2 2 2 2 2 2 2 2";
+          }
+          {
+            series = ''systemd_service_restart_total{instance="127.0.0.1:9558",job="systemd",name="manual-reset.service"}'';
+            values = "10+0x15 0 0 0 0 0 0 0 0 0 0";
+          }
+          {
+            series = ''systemd_service_restart_total{instance="10.25.75.2:9558",job="systemd",host="ixo",ephemeral="true",name="remote-crashy.service"}'';
+            values = "0+0x15 1 2 3 4 5 6 7 8 9 10";
+          }
+        ];
+        alert_rule_test = [
+          {
+            # Still within for = "2m" pending window
+            eval_time = "19m";
+            alertname = "SystemdServiceCrashLooping";
+            exp_alerts = [ ];
+          }
+          {
+            eval_time = "20m";
+            alertname = "SystemdServiceCrashLooping";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9558";
+                  job = "systemd";
+                  name = "crashy.service";
+                };
+                exp_annotations = {
+                  summary = "Systemd service crash-looping: crashy.service";
+                  description = "Systemd service crashy.service on 127.0.0.1:9558 restarted 5 times in the last 15 minutes. Inspect logs with: journalctl -u crashy.service -n 50 --no-pager";
+                  __dashboardUid__ = "systemd";
+                  __panelId__ = "18";
+                };
+              }
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "10.25.75.2:9558";
+                  job = "systemd";
+                  host = "ixo";
+                  ephemeral = "true";
+                  name = "remote-crashy.service";
+                };
+                exp_annotations = {
+                  summary = "Systemd service crash-looping: remote-crashy.service";
+                  description = "Systemd service remote-crashy.service on ixo restarted 5 times in the last 15 minutes. Inspect logs with: journalctl -u remote-crashy.service -n 50 --no-pager";
+                  __dashboardUid__ = "systemd";
+                  __panelId__ = "18";
+                };
+              }
+            ];
+          }
+        ];
+      }
+      {
+        name = "systemd-service-crash-looping-counter-reset-and-recovery";
+        interval = "1m";
+        input_series = [
+          {
+            series = ''systemd_service_restart_total{instance="127.0.0.1:9558",job="systemd",name="enola.service"}'';
+            values = "100+0x15 101 102 103 104 0 1 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2";
+          }
+        ];
+        alert_rule_test = [
+          {
+            eval_time = "20m";
+            alertname = "SystemdServiceCrashLooping";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9558";
+                  job = "systemd";
+                  name = "enola.service";
+                };
+                exp_annotations = {
+                  summary = "Systemd service crash-looping: enola.service";
+                  description = "Systemd service enola.service on 127.0.0.1:9558 restarted 4 times in the last 15 minutes. Inspect logs with: journalctl -u enola.service -n 50 --no-pager";
+                  __dashboardUid__ = "systemd";
+                  __panelId__ = "18";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "22m";
+            alertname = "SystemdServiceCrashLooping";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9558";
+                  job = "systemd";
+                  name = "enola.service";
+                };
+                exp_annotations = {
+                  summary = "Systemd service crash-looping: enola.service";
+                  description = "Systemd service enola.service on 127.0.0.1:9558 restarted 6 times in the last 15 minutes. Inspect logs with: journalctl -u enola.service -n 50 --no-pager";
+                  __dashboardUid__ = "systemd";
+                  __panelId__ = "18";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "37m";
+            alertname = "SystemdServiceCrashLooping";
             exp_alerts = [ ];
           }
         ];
