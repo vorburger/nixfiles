@@ -87,6 +87,7 @@ services.backup.jobs.enola = {
 - `services.enola.jarPath`: Filesystem path to the fat JAR (defaults to `/var/lib/enola/server/enola.jar`).
 - `services.enola.uiDir`: Filesystem path to the frontend assets (defaults to `/var/lib/enola/ui`).
 - `services.enola.dataDir`: Working directory and data directory for the server (defaults to `/var/lib/enola/data`).
+- `services.enola.blobStoreUri`: Content-addressable blob store URI passed as `ENOLA_BLOB_STORE_URI` to `enola.service` (defaults to `"file://${cfg.dataDir}/blobs"`, i.e. `/var/lib/enola/data/blobs`, which is pre-created with mode `0700` owned by `enola:enola` and automatically included in `services.backup.jobs.enola` and offsite backups).
 - `services.enola.package`: OpenJDK package used to run the JAR (defaults to `pkgs.openjdk25_headless`).
 - `services.enola.extraArgs`: List of additional string arguments passed to the server invocation.
 - `services.enola.uiUrl`: Public origin URL for the Enola UI (defaults to `"https://vaish.home.vorburger.ch"`), passed as `UI_URL` to `enola.service` and `API_URL` to `enola-builder`.
@@ -105,7 +106,12 @@ services.backup.jobs.enola = {
    - Decrypted at boot into `/run/secrets/enola-origin-secret` and loaded by both `enola.service` and `caddy.service` (systemd reads `EnvironmentFile=` as `root` before dropping privileges), with `restartTriggers` configured on both units.
    - Caddy injects `X-Origin-Secret: {$ORIGIN_SECRET}` on proxied requests to Enola2.
 
-2. **Private Repository Builder Token (`enola-github-token`)**:
+2. **Anonymous Visitor ID Hashing (`enola-anonymous-id-secret`)**:
+   - Declared via `mkSecret` in `modules/services/enola.nix`.
+   - Encrypted file: `secrets/encrypted/enola-anonymous-id-secret.age` (`mode = "0400"`, owned by `root:root`), formatted as an `EnvironmentFile` containing `ANONYMOUS_ID_SECRET=<64-hex-chars>`.
+   - Decrypted at boot into `/run/secrets/enola-anonymous-id-secret` and loaded only by `enola.service` (not `caddy.service`), with `restartTriggers` configured on `enola.service`. Kept independent of `enola-origin-secret` so rotating `ORIGIN_SECRET` does not change anonymous visitor IDs.
+
+3. **Private Repository Builder Token (`enola-github-token`)**:
    - Because `enola2` and `enola2ui` are private GitHub repositories, the scheduled builder requires authentication. To avoid requiring interactive hardware security keys (such as YubiKeys), the service uses `ragenix` to manage an encrypted GitHub Personal Access Token (PAT):
    - Declared via `mkSecret` in `modules/services/enola.nix`.
    - Encrypted file: `secrets/encrypted/enola-github-token.age` (mode `0400`, owned by `enola-builder:enola-builder`).
@@ -113,10 +119,11 @@ services.backup.jobs.enola = {
    - Automatically consumed by `enola-builder` purely in-memory via `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`, and `GIT_CONFIG_VALUE_0` (never persisted to `/var/lib/enola-builder/.gitconfig`) without any interactive prompts. On each run, any legacy persisted `url.https://x-access-token:*@github.com/.insteadOf` entries in `.gitconfig` are purged so PAT rotations take effect immediately.
    - Recommended scope: fine-grained PAT restricted to `enola-dev/enola2` and `enola-dev/enola2ui` with **Contents: Read-only** permission (e.g. 365-day expiration).
 
-To edit either secret:
+To edit any of these secrets:
 
 ```bash
 ragenix -e secrets/encrypted/enola-origin-secret.age
+ragenix -e secrets/encrypted/enola-anonymous-id-secret.age
 ragenix -e secrets/encrypted/enola-github-token.age
 ```
 

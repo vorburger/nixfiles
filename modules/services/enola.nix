@@ -17,6 +17,14 @@ let
     group = "root";
     hosts = [ "titan" ];
   };
+  secretAnonymousId = mkSecret {
+    name = "enola-anonymous-id-secret";
+    moduleName = "_enola_anonymous_id_secret";
+    mode = "0400";
+    owner = "root";
+    group = "root";
+    hosts = [ "titan" ];
+  };
   gitAuthSnippet = ''
     # Purge any legacy persisted token rewrites from ~/.gitconfig so rotated tokens
     # are never shadowed by an earlier equal-length insteadOf entry.
@@ -72,7 +80,9 @@ in
 { self, lib, ... }: {
   flake.secretRules =
     recipients:
-    (secretGithubToken.flake.secretRules recipients) // (secretOrigin.flake.secretRules recipients);
+    (secretGithubToken.flake.secretRules recipients)
+    // (secretOrigin.flake.secretRules recipients)
+    // (secretAnonymousId.flake.secretRules recipients);
 
   flake.nixosModules.enola = mkService {
     name = "enola";
@@ -104,6 +114,12 @@ in
           type = lib.types.path;
           default = "/var/lib/enola/data";
           description = "Working directory and data directory for the Enola server.";
+        };
+        blobStoreUri = lib.mkOption {
+          type = lib.types.str;
+          default = "file://${toString config.services.enola.dataDir}/blobs";
+          defaultText = lib.literalExpression ''"file://''${toString config.services.enola.dataDir}/blobs"'';
+          description = "Content-addressable blob store URI passed as ENOLA_BLOB_STORE_URI to enola.service (file://..., gs://..., or s3://...).";
         };
         package = lib.mkOption {
           type = lib.types.package;
@@ -342,6 +358,7 @@ in
       {
         age.secrets = lib.mkMerge [
           secretOrigin.flake.nixosModules._enola_origin_secret.age.secrets
+          secretAnonymousId.flake.nixosModules._enola_anonymous_id_secret.age.secrets
           (lib.mkIf cfg.builder.enable secretGithubToken.flake.nixosModules._enola_github_token.age.secrets)
         ];
 
@@ -380,7 +397,10 @@ in
           "d ${cfg.uiDir} 0775 enola-builder enola -"
           "d ${cfg.dataDir} 0700 enola enola -"
           "d /var/lib/enola-builder 0700 enola-builder enola-builder -"
-        ];
+        ]
+        ++ lib.optional (
+          cfg.blobStoreUri == "file://${toString cfg.dataDir}/blobs"
+        ) "d ${cfg.dataDir}/blobs 0700 enola enola -";
 
         systemd.services.enola = {
           description = "Enola Java Server";
@@ -392,9 +412,13 @@ in
           ++ lib.optional (
             cfg.ollamaHost != null && (config.services.ollama.enable or false)
           ) "ollama.service";
-          restartTriggers = [ ../../secrets/encrypted/enola-origin-secret.age ];
+          restartTriggers = [
+            ../../secrets/encrypted/enola-origin-secret.age
+            ../../secrets/encrypted/enola-anonymous-id-secret.age
+          ];
           environment = {
             ENOLA_AUTH_MODE = cfg.authMode;
+            ENOLA_BLOB_STORE_URI = cfg.blobStoreUri;
             UI_URL = cfg.uiUrl;
           }
           // lib.optionalAttrs (cfg.ollamaHost != null) {
@@ -406,7 +430,10 @@ in
             User = "enola";
             Group = "enola";
             WorkingDirectory = cfg.dataDir;
-            EnvironmentFile = [ "/run/secrets/enola-origin-secret" ];
+            EnvironmentFile = [
+              "/run/secrets/enola-origin-secret"
+              "/run/secrets/enola-anonymous-id-secret"
+            ];
             ExecStart = "${cfg.package}/bin/java -jar ${cfg.jarPath} server ${toString cfg.port} ${lib.escapeShellArgs cfg.extraArgs}";
             Restart = "on-failure";
             RestartSec = "5s";
@@ -507,9 +534,13 @@ in
               exit 1
             fi
 
-            # Ensure titan's configured enola-builder ExecStart evaluates cleanly.
+            # Ensure titan's configured enola-builder ExecStart and enola runtime config evaluate cleanly.
             test -n ${lib.escapeShellArg self.nixosConfigurations.titan.config.systemd.services.enola-builder.serviceConfig.ExecStart}
             test ${lib.escapeShellArg self.nixosConfigurations.titan.config.systemd.services.enola.environment.OLLAMA_HOST} = "http://127.0.0.1:11434"
+            test ${lib.escapeShellArg self.nixosConfigurations.titan.config.systemd.services.enola.environment.ENOLA_BLOB_STORE_URI} = "file:///var/lib/enola/data/blobs"
+            test ${lib.boolToString (builtins.elem "/run/secrets/enola-anonymous-id-secret" self.nixosConfigurations.titan.config.systemd.services.enola.serviceConfig.EnvironmentFile)} = true
+            test ${lib.boolToString (builtins.hasAttr "enola-anonymous-id-secret" self.nixosConfigurations.titan.config.age.secrets)} = true
+            test ${lib.escapeShellArg self.nixosConfigurations.titan.config.services.caddy.environmentFile} = "/run/secrets/enola-origin-secret"
 
             echo "OK: enola-builder git auth cleanup and in-memory rotation check passed" >"$out"
           '';
