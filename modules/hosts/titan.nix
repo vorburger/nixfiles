@@ -35,7 +35,13 @@ mkHost {
         services.printing-extra.enable = false; # true for CUPS (but generally NOT required); see http://localhost:631
         services.smart.enable = true;
         services.samba-extra.enable = false;
-        services.zfs-extra.enable = true;
+        services.zfs-extra = {
+          enable = true;
+          # Cap ARC to 10 GiB on this 64 GiB workstation so sequential HDD reads on
+          # bardioc (e.g. Transmission/Jellyfin) do not crowd out parallel builds and
+          # ext4 NVMe page cache or push interactive apps into zram swap.
+          arcMaxGiB = 10;
+        };
         services.zram.enable = true;
         services.hello.enable = true;
         services.caddy-extra.enable = true;

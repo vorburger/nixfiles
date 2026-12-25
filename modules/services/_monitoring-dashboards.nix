@@ -1023,13 +1023,18 @@ in
           })
           (mkTarget {
             refId = "B";
-            expr = "node_memory_MemTotal_bytes{${hostSel}} - node_memory_MemFree_bytes{${hostSel}} - node_memory_Cached_bytes{${hostSel}} - node_memory_Buffers_bytes{${hostSel}} - node_memory_SReclaimable_bytes{${hostSel}}";
+            expr = "clamp_min(node_memory_MemTotal_bytes{${hostSel}} - node_memory_MemFree_bytes{${hostSel}} - node_memory_Cached_bytes{${hostSel}} - node_memory_Buffers_bytes{${hostSel}} - node_memory_SReclaimable_bytes{${hostSel}} - (node_zfs_arc_size{${hostSel}} or (node_memory_MemTotal_bytes{${hostSel}} * 0)), 0)";
             legendFormat = "Used";
           })
           (mkTarget {
             refId = "C";
             expr = "node_memory_Cached_bytes{${hostSel}} + node_memory_Buffers_bytes{${hostSel}} + node_memory_SReclaimable_bytes{${hostSel}}";
             legendFormat = "Cache & Buffers";
+          })
+          (mkTarget {
+            refId = "F";
+            expr = "node_zfs_arc_size{${hostSel}}";
+            legendFormat = "ZFS ARC";
           })
           (mkTarget {
             refId = "D";

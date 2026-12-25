@@ -10,14 +10,29 @@ in
         (mkService {
           name = "zfs-extra";
           description = "extra ZFS configuration";
+          extraOptions = {
+            arcMaxGiB = lib.mkOption {
+              type = lib.types.nullOr lib.types.ints.positive;
+              default = null;
+              description = "Maximum ZFS ARC size in GiB (sets zfs.zfs_arc_max kernel parameter and live sysfs value via systemd-tmpfiles; null leaves OpenZFS default uncapped).";
+            };
+          };
           content =
             {
+              cfg,
               config,
               lib,
               pkgs,
               ...
             }:
+            let
+              arcMaxBytes = cfg.arcMaxGiB * 1024 * 1024 * 1024;
+            in
             {
+              boot.kernelParams = lib.optional (cfg.arcMaxGiB != null) "zfs.zfs_arc_max=${toString arcMaxBytes}";
+              systemd.tmpfiles.rules = lib.optional (
+                cfg.arcMaxGiB != null
+              ) "w /sys/module/zfs/parameters/zfs_arc_max - - - - ${toString arcMaxBytes}";
               boot.supportedFilesystems = [ "zfs" ];
               boot.initrd.supportedFilesystems = [ "zfs" ];
               boot.zfs.requestEncryptionCredentials = true;
@@ -171,7 +186,9 @@ in
           ) "systemd.services.sanoid.serviceConfig.DynamicUser must remain true"}
           ${assertTrue hasPolkitRequires "systemd.services.sanoid.requires must contain polkit.service"}
           ${assertTrue hasPolkitAfter "systemd.services.sanoid.after must contain polkit.service"}
-          echo "OK: zfs-extra sanoid static user and polkit ordering check passed" >"$out"
+          ${assertTrue (builtins.elem "zfs.zfs_arc_max=10737418240" titanCfg.boot.kernelParams) "titan boot.kernelParams must contain zfs.zfs_arc_max=10737418240"}
+          ${assertTrue (builtins.elem "w /sys/module/zfs/parameters/zfs_arc_max - - - - 10737418240" titanCfg.systemd.tmpfiles.rules) "titan systemd.tmpfiles.rules must cap zfs_arc_max to 10737418240"}
+          echo "OK: zfs-extra sanoid static user, polkit ordering, and ARC cap check passed" >"$out"
         '';
     };
 }

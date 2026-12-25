@@ -1349,13 +1349,16 @@ in
                     exit 1
                   fi
                   if ! echo "$home_json" | jq -e '
-                    .dashboard.panels[] | select(.id == 12) | .fieldConfig.overrides |
-                    any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "A"
-                      and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
-                      and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
-                      and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash"))
+                    .dashboard.panels[] | select(.id == 12) |
+                    (.fieldConfig.overrides |
+                      any(.[]; .matcher.id == "byFrameRefID" and .matcher.options == "A"
+                        and any(.properties[]; .id == "custom.fillOpacity" and .value == 0)
+                        and any(.properties[]; .id == "custom.lineWidth" and .value == 3)
+                        and any(.properties[]; .id == "custom.lineStyle" and .value.fill == "dash")))
+                    and (.targets[] | select(.refId == "B") | .expr | contains("node_zfs_arc_size"))
+                    and (.targets | any(.[]; .legendFormat == "ZFS ARC" and (.expr | contains("node_zfs_arc_size"))))
                   ' >/dev/null; then
-                    echo "Home Memory Usage panel id=12 is missing dashed unfilled capacityLineOverride on refId A" >&2
+                    echo "Home Memory Usage panel id=12 is missing dashed unfilled capacityLineOverride on refId A or ZFS ARC separation" >&2
                     echo "$home_json" >&2
                     exit 1
                   fi

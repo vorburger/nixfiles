@@ -395,6 +395,15 @@ TODO syncoid
 
 Offsite ZFS backups to Google Drive are managed declaratively via `services.backup-offsite` (`modules/services/backup-offsite.nix`) using **Restic** over **Rclone** (`drive.file` scope) reading from ephemeral read-only ZFS snapshots. See [backup-offsite.md](backup-offsite.md) for setup, monitoring, and restore instructions.
 
+## ARC Memory Limit
+
+`services.zfs-extra.arcMaxGiB` optionally caps the OpenZFS Adaptive Replacement Cache (ARC) in GiB. When set, `modules/services/zfs-extra.nix` configures both:
+
+- `boot.kernelParams`: `zfs.zfs_arc_max=<bytes>` (persistent across reboots)
+- `systemd.tmpfiles.rules`: `w /sys/module/zfs/parameters/zfs_arc_max - - - - <bytes>` (applies live on `nh os switch` without reboot and safely no-ops if the sysfs path is absent)
+
+On `titan` (`modules/hosts/titan.nix`), `arcMaxGiB = 10;` caps ARC at 10 GiB so sequential HDD reads on `bardioc` (e.g., Transmission/Jellyfin) do not crowd out parallel builds and ext4 NVMe page cache or push interactive apps into `zram` swap. Leaving `arcMaxGiB = null` (the default) keeps OpenZFS's default uncapped ARC sizing.
+
 ## Monitoring
 
 ZFS monitoring and alerting are routed uniformly through Prometheus → Alertmanager → `ntfy` (see [monitoring.md](monitoring.md)):

@@ -11,8 +11,10 @@ in
       zramSwap.enable = true;
 
       boot.kernel.sysctl = {
-        # Default is usually 60; 100 encourages aggressive use of zram for stale pages
-        "vm.swappiness" = 100;
+        # Keep interactive workstation apps resident instead of aggressively churning into zram.
+        "vm.swappiness" = 60;
+        # Disable 8-page swap readahead, which wastes CPU decompressing unneeded pages on in-RAM zram.
+        "vm.page-cluster" = 0;
       };
     };
   };
