@@ -6,7 +6,8 @@ The `services.enola2-dev` module configures Caddy HTTPS virtual hosts (`https://
 
 Unlike [`services.enola`](enola.md) (`https://vaish.home.vorburger.ch`), which manages an automated systemd service and builder, `services.enola2-dev` starts **no** systemd services of its own:
 
-- It is solely a Caddy reverse proxy in front of manually started local development processes on `127.0.0.1:3000`, `127.0.0.1:3002`, and `127.0.0.1:7070`.
+- It is solely a Caddy reverse proxy in front of locally started development processes on `127.0.0.1:3000`, `127.0.0.1:3002`, and `127.0.0.1:7070`.
+- `npm run dev` in `enola2ui` (and `./ui` in `enola2`) starts both `127.0.0.1:3000` and `127.0.0.1:3002` automatically (both bound strictly to loopback), while `./dev` in `enola2` starts `127.0.0.1:7070`.
 - When those local development servers are not running, Caddy returns `502 Bad Gateway` for those virtual hosts.
 - Keeping it in a separate module keeps interactive development configuration decoupled from `vaish.home.vorburger.ch`.
 

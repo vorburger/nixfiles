@@ -188,7 +188,39 @@ in
           ${assertTrue hasPolkitAfter "systemd.services.sanoid.after must contain polkit.service"}
           ${assertTrue (builtins.elem "zfs.zfs_arc_max=10737418240" titanCfg.boot.kernelParams) "titan boot.kernelParams must contain zfs.zfs_arc_max=10737418240"}
           ${assertTrue (builtins.elem "w /sys/module/zfs/parameters/zfs_arc_max - - - - 10737418240" titanCfg.systemd.tmpfiles.rules) "titan systemd.tmpfiles.rules must cap zfs_arc_max to 10737418240"}
-          echo "OK: zfs-extra sanoid static user, polkit ordering, and ARC cap check passed" >"$out"
+          ${lib.concatMapStringsSep "\n"
+            (
+              svc:
+              let
+                unitCfg = titanCfg.systemd.services.${svc};
+              in
+              ''
+                ${assertTrue (builtins.elem "bardioc-public.mount" unitCfg.bindsTo) "titan systemd.services.${svc}.bindsTo must contain bardioc-public.mount"}
+                ${assertTrue (builtins.elem "bardioc-public.mount" unitCfg.wantedBy) "titan systemd.services.${svc}.wantedBy must contain bardioc-public.mount"}
+                ${assertTrue (builtins.elem "nixarr-dirs.service" unitCfg.requires) "titan systemd.services.${svc}.requires must contain nixarr-dirs.service"}
+              ''
+            )
+            [
+              "jellyfin"
+              "transmission"
+              "radarr"
+              "sonarr"
+              "prowlarr"
+              "seerr"
+            ]
+          }
+          ${
+            let
+              zfsStatusExec = titanCfg.systemd.services.prometheus-zfs-status.serviceConfig.ExecStart;
+            in
+            ''
+              ${assertTrue (lib.hasInfix "--zfs " zfsStatusExec) "prometheus-zfs-status ExecStart must pass --zfs"}
+              ${assertTrue (lib.hasInfix "--expected-mounted bardioc/private" zfsStatusExec) "prometheus-zfs-status ExecStart must expect bardioc/private"}
+              ${assertTrue (lib.hasInfix "--expected-mounted bardioc/public" zfsStatusExec) "prometheus-zfs-status ExecStart must expect bardioc/public"}
+              ${assertTrue (lib.hasInfix "--expected-mounted bardioc/services/enola" zfsStatusExec) "prometheus-zfs-status ExecStart must expect bardioc/services/enola"}
+            ''
+          }
+          echo "OK: zfs-extra sanoid static user, polkit ordering, ARC cap, media stack bindings, and zfs-status check passed" >"$out"
         '';
     };
 }

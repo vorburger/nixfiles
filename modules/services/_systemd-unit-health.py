@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -25,15 +26,23 @@ from pathlib import Path
 from typing import Any
 
 SHOW_PROPERTIES = (
-    "Id,LoadState,ActiveState,SubState,Result,InvocationID,"
-    "InactiveEnterTimestampMonotonic,StateChangeTimestampMonotonic,"
-    "ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic"
+    "Id,LoadState,ActiveState,SubState,Result,InvocationID,Job,"
+    "WantedBy,Requires,BindsTo,Requisite,"
+    "ConditionTimestamp,ConditionTimestampMonotonic,"
+    "ExecMainStartTimestamp,ExecMainStartTimestampMonotonic,"
+    "ExecMainExitTimestampMonotonic,"
+    "InactiveEnterTimestampMonotonic,"
+    "StateChangeTimestamp,StateChangeTimestampMonotonic"
 )
 
 TIMER_SHOW_PROPERTIES = (
     "Id,LoadState,ActiveState,SubState,Unit,"
-    "LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic"
+    "LastTriggerUSec,LastTriggerUSecMonotonic,"
+    "NextElapseUSecRealtime,NextElapseUSecMonotonic"
 )
+
+BOOT_TARGETS = ("multi-user.target", "graphical.target")
+TIMER_TRIGGER_TOLERANCE_SECONDS = 5
 
 _TIMESPAN_TOKEN_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*(months?|years?|weeks?|days?|hours?|min|msec|ms|usec|us|µs|sec|s|y|w|d|h|m)\b",
@@ -366,6 +375,150 @@ def format_prometheus_metrics(
     return "\n".join(lines) + "\n"
 
 
+def parse_unit_list(value: str | None) -> list[str]:
+    """Parse a whitespace-separated systemd unit list, respecting quoted names."""
+    if not value:
+        return []
+    text = value.strip()
+    if not text:
+        return []
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def detect_dependency_skipped_timer_units(
+    timers: list[dict[str, str]],
+    services: list[dict[str, str]],
+) -> dict[str, dict[str, str]]:
+    """Detect active timers whose latest trigger this boot never ran their target service."""
+    service_by_id = {u.get("Id", ""): u for u in services if u.get("Id")}
+    skipped: dict[str, dict[str, str]] = {}
+
+    for timer in timers:
+        timer_id = timer.get("Id", "")
+        if (
+            not timer_id
+            or timer.get("LoadState") != "loaded"
+            or timer.get("ActiveState") != "active"
+        ):
+            continue
+        last_trigger = parse_unix_timestamp(timer.get("LastTriggerUSec"))
+        last_trigger_mono = parse_monotonic_timespan_seconds(
+            timer.get("LastTriggerUSecMonotonic")
+        )
+        if last_trigger <= 0 or last_trigger_mono <= 0:
+            continue
+
+        unit = timer.get("Unit", "").strip()
+        if not unit:
+            unit = timer_id.removesuffix(".timer") + ".service"
+
+        svc = service_by_id.get(unit)
+        if not svc or svc.get("LoadState") != "loaded":
+            continue
+        if svc.get("ActiveState") != "inactive" or svc.get("Job", "").strip():
+            continue
+
+        last_activity = max(
+            parse_unix_timestamp(svc.get("ConditionTimestamp")),
+            parse_unix_timestamp(svc.get("ExecMainStartTimestamp")),
+            parse_unix_timestamp(svc.get("StateChangeTimestamp")),
+        )
+        if last_activity < last_trigger - TIMER_TRIGGER_TOLERANCE_SECONDS:
+            skipped[unit] = {"invocation_id": f"timer-dependency-skip:{last_trigger}"}
+
+    return skipped
+
+
+def find_boot_dependency_skip_candidates(
+    units: list[dict[str, str]],
+    timer_target_units: set[str],
+) -> list[dict[str, str]]:
+    """Return enabled boot services that never started and have hard dependencies."""
+    boot_targets = set(BOOT_TARGETS)
+    candidates: list[dict[str, str]] = []
+
+    for u in units:
+        name = u.get("Id", "")
+        if not name or name in timer_target_units or u.get("LoadState") != "loaded":
+            continue
+        if u.get("ActiveState") != "inactive" or u.get("Job", "").strip():
+            continue
+        if (
+            _parse_int(u.get("ConditionTimestampMonotonic")) != 0
+            or _parse_int(u.get("ExecMainStartTimestampMonotonic")) != 0
+            or _parse_int(u.get("InactiveEnterTimestampMonotonic")) != 0
+        ):
+            continue
+        if not (set(parse_unit_list(u.get("WantedBy"))) & boot_targets):
+            continue
+        hard_deps = (
+            set(parse_unit_list(u.get("Requires")))
+            | set(parse_unit_list(u.get("BindsTo")))
+            | set(parse_unit_list(u.get("Requisite")))
+        )
+        if hard_deps:
+            candidates.append(u)
+
+    return candidates
+
+
+def detect_dependency_skipped_boot_units(
+    units: list[dict[str, str]],
+    unit_active_states: dict[str, str],
+    timer_target_units: set[str],
+) -> dict[str, dict[str, str]]:
+    """Detect enabled boot services skipped because a hard dependency is not active."""
+    active_boot_targets = {
+        t for t in BOOT_TARGETS if unit_active_states.get(t) == "active"
+    }
+    if not active_boot_targets:
+        return {}
+
+    skipped: dict[str, dict[str, str]] = {}
+    for u in find_boot_dependency_skip_candidates(units, timer_target_units):
+        if not (set(parse_unit_list(u.get("WantedBy"))) & active_boot_targets):
+            continue
+        hard_deps = (
+            set(parse_unit_list(u.get("Requires")))
+            | set(parse_unit_list(u.get("BindsTo")))
+            | set(parse_unit_list(u.get("Requisite")))
+        )
+        if any(
+            unit_active_states.get(dep) not in ("active", "reloading")
+            for dep in hard_deps
+        ):
+            skipped[u["Id"]] = {"invocation_id": "boot-dependency-skip"}
+
+    return skipped
+
+
+def collect_unit_active_states(
+    systemctl_bin: str,
+    unit_names: list[str],
+) -> dict[str, str]:
+    """Query ActiveState for a set of systemd units (targets, mounts, services, etc.)."""
+    unique_names = sorted({n for n in unit_names if n})
+    if not unique_names:
+        return {}
+    show_proc = subprocess.run(
+        [
+            systemctl_bin,
+            "show",
+            "--property=Id,ActiveState",
+            "--",
+            *unique_names,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    parsed = parse_systemctl_show(show_proc.stdout)
+    return {u["Id"]: u.get("ActiveState", "") for u in parsed if u.get("Id")}
+
+
 def collect_units(systemctl_bin: str) -> list[dict[str, str]]:
     """Query systemd for all loaded/listed service units and their properties."""
     list_proc = subprocess.run(
@@ -394,6 +547,7 @@ def collect_units(systemctl_bin: str) -> list[dict[str, str]]:
         [
             systemctl_bin,
             "show",
+            "--timestamp=unix",
             f"--property={SHOW_PROPERTIES}",
             "--",
             *names,
@@ -516,12 +670,35 @@ def run_once(
     units = collect_units(systemctl_bin)
     raw_timers = collect_timers(systemctl_bin)
     next_failed = update_failed_units(units, prev_failed)
+    timer_dep_skipped = detect_dependency_skipped_timer_units(raw_timers, units)
+    timer_target_units = {
+        (
+            t.get("Unit", "").strip()
+            or (t.get("Id", "").removesuffix(".timer") + ".service")
+        )
+        for t in raw_timers
+        if t.get("Id") and t.get("LoadState") == "loaded"
+    }
+    boot_candidates = find_boot_dependency_skip_candidates(units, timer_target_units)
+    if boot_candidates:
+        dep_names = list(BOOT_TARGETS)
+        for u in boot_candidates:
+            dep_names.extend(parse_unit_list(u.get("Requires")))
+            dep_names.extend(parse_unit_list(u.get("BindsTo")))
+            dep_names.extend(parse_unit_list(u.get("Requisite")))
+        unit_active_states = collect_unit_active_states(systemctl_bin, dep_names)
+        boot_dep_skipped = detect_dependency_skipped_boot_units(
+            units, unit_active_states, timer_target_units
+        )
+    else:
+        boot_dep_skipped = {}
+    effective_failed = {**boot_dep_skipped, **timer_dep_skipped, **next_failed}
     now = time.time()
     now_mono = time.monotonic()
     timer_metrics = build_timer_metrics(
         raw_timers,
         units,
-        next_failed,
+        effective_failed,
         prev_durations=prev_durations,
         now_epoch=now,
         now_monotonic=now_mono,
@@ -531,7 +708,9 @@ def run_once(
         for t in timer_metrics
         if t.get("duration") is not None
     }
-    metrics_text = format_prometheus_metrics(next_failed, now, timers=timer_metrics)
+    metrics_text = format_prometheus_metrics(
+        effective_failed, now, timers=timer_metrics
+    )
     state_payload = {
         "version": 2,
         "failed_units": next_failed,

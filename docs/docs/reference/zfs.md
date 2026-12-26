@@ -102,13 +102,16 @@ To manage ZFS mount points declaratively in NixOS (e.g. in your `fileSystems` co
     $ sudo zpool import
     $ sudo zpool import bardioc
 
-If encrypted datasets were not loaded automatically, load their keys:
+If encrypted datasets were not loaded automatically (for example, if the passphrase prompt timed out during boot), unlock the pool and re-run the import unit:
 
-    sudo zfs load-key bardioc/private
+    sudo zfs load-key bardioc
+    sudo systemctl start zfs-import-bardioc.service
 
 Mount legacy datasets either via systemd or standard `mount(8)`:
 
     sudo systemctl start bardioc-private.mount
+
+On `titan`, starting `bardioc-public.mount` also automatically starts `nixarr-dirs.service` and the media stack (`jellyfin`, `transmission`, `radarr`, `sonarr`, `prowlarr`, and `seerr`), because all of them declare `bindsTo` and `wantedBy` on `bardioc-public.mount`.
 
 Or manually:
 
@@ -409,8 +412,8 @@ On `titan` (`modules/hosts/titan.nix`), `arcMaxGiB = 10;` caps ARC at 10 GiB so 
 ZFS monitoring and alerting are routed uniformly through Prometheus → Alertmanager → `ntfy` (see [monitoring.md](monitoring.md)):
 
 - [`zfs_exporter`](https://github.com/pdf/zfs_exporter) (`services.prometheus.exporters.zfs`, port `9134`, enabled automatically when `services.zfs-extra.enable = true`) exports pool health, read-only status, and capacity metrics (and triggers `ZfsPoolUnhealthy`, `ZfsPoolNotImported`, `ZfsPoolReadOnly`, and `ZfsPoolSpace*` alerts).
-- `prometheus-zfs-status` (`modules/services/_zfs-status.py`, via `node_exporter` textfile collector) parses `zpool status -j --json-int` every 60s to export per-vdev `READ`/`WRITE`/`CKSUM` error counts, leaf vdev states, pool known `error_count`, and scrub errors/timestamps (powering `ZfsPoolDataErrors`, `ZfsVdevErrors`, `ZfsScrubErrors`, and `ZfsScrubStale`).
-- ZFS ARC metrics come from `node_exporter` and are displayed on the Grafana **ZFS & Storage** (`/d/zfs`) dashboard alongside per-vdev errors, scrub age, and SMART disk health.
+- `prometheus-zfs-status` (`modules/services/_zfs-status.py`, via `node_exporter` textfile collector) parses `zpool status -j --json-int` and `zfs list -Ho name,encryption,keystatus,keylocation,mounted -t filesystem` every 60s to export per-vdev `READ`/`WRITE`/`CKSUM` error counts, leaf vdev states, pool known `error_count`, scrub errors/timestamps, encryption-root key status (`zfs_dataset_key_loaded`), and expected declared mount status (`zfs_dataset_mounted`), powering `ZfsPoolDataErrors`, `ZfsVdevErrors`, `ZfsScrubErrors`, `ZfsScrubStale`, `ZfsDatasetKeyLocked`, and `ZfsDatasetNotMounted`.
+- ZFS ARC metrics come from `node_exporter` and are displayed on the Grafana **ZFS & Storage** (`/d/zfs`) dashboard alongside encryption/mount status, per-vdev errors, scrub age, and SMART disk health.
 - OpenZFS ZED keeps `ZED_SCRUB_AFTER_RESILVER = true` while disabling legacy `root` email notifications so all alerts stay in one pipeline.
 
 ## Deduplication

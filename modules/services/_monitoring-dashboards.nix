@@ -2958,17 +2958,102 @@ in
           }
         ];
       })
+      (mkTable {
+        id = 20;
+        title = "ZFS Encryption & Mount Status";
+        x = 0;
+        y = 27;
+        w = 24;
+        h = 6;
+        noValue = "No ZFS datasets reported";
+        targets = [
+          (mkTarget {
+            refId = "A";
+            expr = "max by (pool, dataset) (zfs_dataset_key_loaded{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+          (mkTarget {
+            refId = "B";
+            expr = "max by (pool, dataset) (zfs_dataset_mounted{${hostSel}})";
+            instant = true;
+            format = "table";
+          })
+        ];
+        transformations = [
+          {
+            id = "merge";
+            options = { };
+          }
+          {
+            id = "organize";
+            options = {
+              excludeByName = {
+                Time = true;
+              };
+              renameByName = {
+                pool = "Pool";
+                dataset = "Dataset";
+                "Value #A" = "Encryption Key";
+                "Value #B" = "Mount Status";
+              };
+            };
+          }
+        ];
+        overrides = [
+          (fieldOverride "Encryption Key" [
+            (prop "custom.cellOptions" { type = "color-background"; })
+            (prop "mappings" [
+              {
+                type = "value";
+                options = {
+                  "1" = {
+                    text = "Unlocked";
+                    color = "green";
+                    index = 0;
+                  };
+                  "0" = {
+                    text = "Locked";
+                    color = "red";
+                    index = 1;
+                  };
+                };
+              }
+            ])
+          ])
+          (fieldOverride "Mount Status" [
+            (prop "custom.cellOptions" { type = "color-background"; })
+            (prop "mappings" [
+              {
+                type = "value";
+                options = {
+                  "1" = {
+                    text = "Mounted";
+                    color = "green";
+                    index = 0;
+                  };
+                  "0" = {
+                    text = "Unmounted";
+                    color = "red";
+                    index = 1;
+                  };
+                };
+              }
+            ])
+          ])
+        ];
+      })
       (mkRow {
         id = 11;
         title = "Offsite Backups (Google Drive / Restic)";
-        y = 27;
+        y = 33;
       })
       (mkStat {
         id = 12;
         title = "Last Offsite Backup Age";
         expr = "max(time() - backup_offsite_last_success_timestamp_seconds{${hostSel}})";
         x = 0;
-        y = 28;
+        y = 34;
         w = 6;
         h = 5;
         unit = "dtdurations";
@@ -2992,7 +3077,7 @@ in
         title = "Last Integrity Check Age";
         expr = "max(time() - backup_offsite_last_check_timestamp_seconds{${hostSel}})";
         x = 6;
-        y = 28;
+        y = 34;
         w = 6;
         h = 5;
         unit = "dtdurations";
@@ -3016,7 +3101,7 @@ in
         title = "Remote Stored Size";
         expr = "sum(backup_offsite_repo_size_bytes{${hostSel}})";
         x = 12;
-        y = 28;
+        y = 34;
         w = 6;
         h = 5;
         unit = "bytes";
@@ -3026,7 +3111,7 @@ in
         title = "Failed Offsite Jobs";
         expr = "count((backup_offsite_last_run_success{${hostSel}} == 0) or (backup_offsite_last_check_success{${hostSel}} == 0)) or vector(0)";
         x = 18;
-        y = 28;
+        y = 34;
         w = 6;
         h = 5;
         unit = "short";
@@ -3045,7 +3130,7 @@ in
         id = 16;
         title = "Offsite Backup Repositories";
         x = 0;
-        y = 33;
+        y = 39;
         w = 24;
         h = 6;
         noValue = "No offsite backup runs recorded yet";
@@ -3196,7 +3281,7 @@ in
         id = 17;
         title = "Offsite Repository Size Over Time";
         x = 0;
-        y = 39;
+        y = 45;
         w = 12;
         h = 7;
         unit = "bytes";
@@ -3219,7 +3304,7 @@ in
         id = 18;
         title = "Offsite Data Added per Run";
         x = 12;
-        y = 39;
+        y = 45;
         w = 12;
         h = 7;
         unit = "bytes";
@@ -3237,7 +3322,7 @@ in
         id = 19;
         title = "Offsite Backup Duration Over Time";
         x = 0;
-        y = 46;
+        y = 52;
         w = 24;
         h = 7;
         unit = "dtdurations";

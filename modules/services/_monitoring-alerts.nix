@@ -72,6 +72,30 @@ let
             };
           }
           {
+            alert = "ZfsDatasetKeyLocked";
+            expr = "zfs_dataset_key_loaded == 0";
+            for = "5m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "ZFS encryption key locked for {{ $labels.dataset }}";
+              description = "Encrypted ZFS dataset {{ $labels.dataset }} in pool {{ $labels.pool }} on {{ or $labels.host $labels.instance }} is locked (keystatus=unavailable). Unlock with: sudo zfs load-key {{ $labels.dataset }} && sudo systemctl start zfs-import-{{ $labels.pool }}.service";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "20";
+            };
+          }
+          {
+            alert = "ZfsDatasetNotMounted";
+            expr = "zfs_dataset_mounted == 0";
+            for = "5m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "ZFS dataset {{ $labels.dataset }} is not mounted";
+              description = "Declared ZFS dataset {{ $labels.dataset }} (pool {{ $labels.pool }}) on {{ or $labels.host $labels.instance }} has been unmounted for more than 5 minutes. Check zfs-import-{{ $labels.pool }}.service and mount status.";
+              __dashboardUid__ = "zfs";
+              __panelId__ = "20";
+            };
+          }
+          {
             alert = "ZfsPoolReadOnly";
             expr = "zfs_pool_readonly == 1";
             for = "2m";
@@ -1669,6 +1693,69 @@ let
                   description = "The most recent Restic integrity check for repository services on 127.0.0.1:9100 failed. Inspect logs with: journalctl -u backup-offsite-services-check.service -n 50 --no-pager";
                   __dashboardUid__ = "zfs";
                   __panelId__ = "16";
+                };
+              }
+            ];
+          }
+        ];
+      }
+      {
+        interval = "1m";
+        input_series = [
+          {
+            series = ''zfs_dataset_key_loaded{instance="127.0.0.1:9100",pool="bardioc",dataset="bardioc"}'';
+            values = "0+0x10";
+          }
+          {
+            series = ''zfs_dataset_key_loaded{instance="127.0.0.1:9100",pool="tank",dataset="tank"}'';
+            values = "1+0x10";
+          }
+          {
+            series = ''zfs_dataset_mounted{instance="127.0.0.1:9100",pool="bardioc",dataset="bardioc/public"}'';
+            values = "0+0x10";
+          }
+          {
+            series = ''zfs_dataset_mounted{instance="127.0.0.1:9100",pool="tank",dataset="tank/data"}'';
+            values = "1+0x10";
+          }
+        ];
+        alert_rule_test = [
+          {
+            eval_time = "6m";
+            alertname = "ZfsDatasetKeyLocked";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  pool = "bardioc";
+                  dataset = "bardioc";
+                };
+                exp_annotations = {
+                  summary = "ZFS encryption key locked for bardioc";
+                  description = "Encrypted ZFS dataset bardioc in pool bardioc on 127.0.0.1:9100 is locked (keystatus=unavailable). Unlock with: sudo zfs load-key bardioc && sudo systemctl start zfs-import-bardioc.service";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "20";
+                };
+              }
+            ];
+          }
+          {
+            eval_time = "6m";
+            alertname = "ZfsDatasetNotMounted";
+            exp_alerts = [
+              {
+                exp_labels = {
+                  severity = "warning";
+                  instance = "127.0.0.1:9100";
+                  pool = "bardioc";
+                  dataset = "bardioc/public";
+                };
+                exp_annotations = {
+                  summary = "ZFS dataset bardioc/public is not mounted";
+                  description = "Declared ZFS dataset bardioc/public (pool bardioc) on 127.0.0.1:9100 has been unmounted for more than 5 minutes. Check zfs-import-bardioc.service and mount status.";
+                  __dashboardUid__ = "zfs";
+                  __panelId__ = "20";
                 };
               }
             ];

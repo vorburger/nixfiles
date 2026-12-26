@@ -97,6 +97,14 @@ in
           after = [ "wireguard-${wgInterface}.service" ];
           wants = [ "wireguard-${wgInterface}.service" ];
         };
+        expectedZfsDatasets = lib.sort lib.lessThan (
+          lib.unique (
+            map (fs: fs.device) (lib.filter (fs: fs.fsType == "zfs") (lib.attrValues config.fileSystems))
+          )
+        );
+        expectedZfsMountedArgs = lib.concatMapStringsSep " " (
+          ds: "--expected-mounted ${lib.escapeShellArg ds}"
+        ) expectedZfsDatasets;
       in
       {
         assertions = [
@@ -265,7 +273,9 @@ in
               Type = "simple";
               User = "zfs-status";
               Group = "prometheus-textfile";
-              ExecStart = "${lib.getExe pkgs.python3} ${./_zfs-status.py} --output ${selfCfg.textfileDir}/zfs-status.prom --interval 60 --zpool ${config.boot.zfs.package}/bin/zpool";
+              ExecStart = "${lib.getExe pkgs.python3} ${./_zfs-status.py} --output ${selfCfg.textfileDir}/zfs-status.prom --interval 60 --zpool ${config.boot.zfs.package}/bin/zpool --zfs ${config.boot.zfs.package}/bin/zfs${
+                lib.optionalString (expectedZfsDatasets != [ ]) " ${expectedZfsMountedArgs}"
+              }";
               Restart = "always";
               RestartSec = "5s";
               UMask = "0022";
@@ -764,6 +774,230 @@ in
                         output,
                     )
 
+                def test_parse_unit_list_handles_quotes(self):
+                    raw = (
+                        'sysinit.target "bardioc-services-pocket\\x2did.mount" '
+                        "bardioc-public.mount"
+                    )
+                    self.assertEqual(
+                        mod.parse_unit_list(raw),
+                        [
+                            "sysinit.target",
+                            r"bardioc-services-pocket\x2did.mount",
+                            "bardioc-public.mount",
+                        ],
+                    )
+                    self.assertEqual(mod.parse_unit_list(""), [])
+
+                def test_detect_dependency_skipped_timer_units(self):
+                    timers = [
+                        {
+                            "Id": "never-ran.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "never-ran.service",
+                            "LastTriggerUSec": "@1700003600",
+                            "LastTriggerUSecMonotonic": "1h 8min",
+                        },
+                        {
+                            "Id": "repeat-skipped.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "repeat-skipped.service",
+                            "LastTriggerUSec": "@1700003600",
+                            "LastTriggerUSecMonotonic": "2h",
+                        },
+                        {
+                            "Id": "prev-boot.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "prev-boot.service",
+                            "LastTriggerUSec": "@1699900000",
+                            "LastTriggerUSecMonotonic": "0",
+                        },
+                        {
+                            "Id": "condition-skipped.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "condition-skipped.service",
+                            "LastTriggerUSec": "@1700003600",
+                            "LastTriggerUSecMonotonic": "1h",
+                        },
+                        {
+                            "Id": "queued.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "queued.service",
+                            "LastTriggerUSec": "@1700003600",
+                            "LastTriggerUSecMonotonic": "1h",
+                        },
+                        {
+                            "Id": "recovered.timer",
+                            "LoadState": "loaded",
+                            "ActiveState": "active",
+                            "Unit": "recovered.service",
+                            "LastTriggerUSec": "@1700003600",
+                            "LastTriggerUSecMonotonic": "1h",
+                        },
+                    ]
+                    services = [
+                        {
+                            "Id": "never-ran.service",
+                            "LoadState": "loaded",
+                            "ActiveState": "inactive",
+                            "Job": "",
+                            "ConditionTimestamp": "",
+                            "ExecMainStartTimestamp": "",
+                            "StateChangeTimestamp": "",
+                        },
+                        {
+                            "Id": "repeat-skipped.service",
+                            "LoadState": "loaded",
+                            "ActiveState": "inactive",
+                            "Job": "",
+                            "ConditionTimestamp": "@1700000000",
+                            "ExecMainStartTimestamp": "@1700000001",
+                            "StateChangeTimestamp": "@1700000020",
+                        },
+                        {
+                            "Id": "prev-boot.service",
+                            "LoadState": "loaded",
+                            "ActiveState": "inactive",
+                            "Job": "",
+                            "ConditionTimestamp": "",
+                            "ExecMainStartTimestamp": "",
+                            "StateChangeTimestamp": "",
+                        },
+                        {
+                            "Id": "condition-skipped.service",
+                            "LoadState": "loaded",
+                            "ActiveState": "inactive",
+                            "Job": "",
+                            "ConditionTimestamp": "@1700003601",
+                            "ExecMainStartTimestamp": "",
+                            "StateChangeTimestamp": "",
+                        },
+                        {
+                            "Id": "queued.service",
+                            "LoadState": "loaded",
+                            "ActiveState": "inactive",
+                            "Job": "42 start waiting",
+                            "ConditionTimestamp": "",
+                            "ExecMainStartTimestamp": "",
+                            "StateChangeTimestamp": "",
+                        },
+                        {
+                            "Id": "recovered.service",
+                            "LoadState": "loaded",
+                            "ActiveState": "inactive",
+                            "Job": "",
+                            "ConditionTimestamp": "@1700003650",
+                            "ExecMainStartTimestamp": "@1700003651",
+                            "StateChangeTimestamp": "@1700003660",
+                        },
+                    ]
+                    skipped = mod.detect_dependency_skipped_timer_units(timers, services)
+                    self.assertEqual(
+                        set(skipped),
+                        {"never-ran.service", "repeat-skipped.service"},
+                    )
+                    self.assertEqual(
+                        skipped["never-ran.service"]["invocation_id"],
+                        "timer-dependency-skip:1700003600",
+                    )
+
+                def test_detect_dependency_skipped_boot_units(self):
+                    units = [
+                        {
+                            "Id": "transmission.service",
+                            "LoadState": "loaded",
+                            "ActiveState": "inactive",
+                            "Job": "",
+                            "WantedBy": "multi-user.target",
+                            "Requires": "nixarr-dirs.service",
+                            "BindsTo": "bardioc-public.mount",
+                            "Requisite": "",
+                            "ConditionTimestampMonotonic": "0",
+                            "ExecMainStartTimestampMonotonic": "0",
+                            "InactiveEnterTimestampMonotonic": "0",
+                        },
+                        {
+                            "Id": "quoted-dep.service",
+                            "LoadState": "loaded",
+                            "ActiveState": "inactive",
+                            "Job": "",
+                            "WantedBy": "multi-user.target",
+                            "Requires": '"bardioc-services-pocket\\x2did.mount"',
+                            "BindsTo": "",
+                            "Requisite": "",
+                            "ConditionTimestampMonotonic": "0",
+                            "ExecMainStartTimestampMonotonic": "0",
+                            "InactiveEnterTimestampMonotonic": "0",
+                        },
+                        {
+                            "Id": "condition-no.service",
+                            "LoadState": "loaded",
+                            "ActiveState": "inactive",
+                            "Job": "",
+                            "WantedBy": "multi-user.target",
+                            "Requires": "bardioc-public.mount",
+                            "BindsTo": "",
+                            "Requisite": "",
+                            "ConditionTimestampMonotonic": "102093369",
+                            "ExecMainStartTimestampMonotonic": "0",
+                            "InactiveEnterTimestampMonotonic": "0",
+                        },
+                        {
+                            "Id": "deps-active.service",
+                            "LoadState": "loaded",
+                            "ActiveState": "inactive",
+                            "Job": "",
+                            "WantedBy": "multi-user.target",
+                            "Requires": "ok.mount",
+                            "BindsTo": "",
+                            "Requisite": "",
+                            "ConditionTimestampMonotonic": "0",
+                            "ExecMainStartTimestampMonotonic": "0",
+                            "InactiveEnterTimestampMonotonic": "0",
+                        },
+                        {
+                            "Id": "timer-unit.service",
+                            "LoadState": "loaded",
+                            "ActiveState": "inactive",
+                            "Job": "",
+                            "WantedBy": "multi-user.target",
+                            "Requires": "bardioc-public.mount",
+                            "BindsTo": "",
+                            "Requisite": "",
+                            "ConditionTimestampMonotonic": "0",
+                            "ExecMainStartTimestampMonotonic": "0",
+                            "InactiveEnterTimestampMonotonic": "0",
+                        },
+                    ]
+                    states = {
+                        "multi-user.target": "active",
+                        "graphical.target": "active",
+                        "bardioc-public.mount": "inactive",
+                        "nixarr-dirs.service": "inactive",
+                        r"bardioc-services-pocket\x2did.mount": "inactive",
+                        "ok.mount": "active",
+                    }
+                    skipped = mod.detect_dependency_skipped_boot_units(
+                        units, states, timer_target_units={"timer-unit.service"}
+                    )
+                    self.assertEqual(
+                        set(skipped),
+                        {"transmission.service", "quoted-dep.service"},
+                    )
+                    self.assertEqual(
+                        mod.detect_dependency_skipped_boot_units(
+                            units,
+                            {**states, "multi-user.target": "activating"},
+                            timer_target_units={"timer-unit.service"},
+                        ),
+                        {},
+                    )
+
 
             suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestSystemdUnitHealth)
             result = unittest.TextTestRunner(verbosity=2).run(suite)
@@ -961,8 +1195,112 @@ in
                             }
                         }
                     }
-                    metrics = mod.format_prometheus_metrics(data, 1700000800)
+                    datasets = [
+                        {
+                            "name": 'p\\1"x\n/ds',
+                            "pool": 'p\\1"x\n',
+                            "encryption": "aes-256-gcm",
+                            "keystatus": "unavailable",
+                            "keylocation": "prompt",
+                            "mounted": "no",
+                        }
+                    ]
+                    metrics = mod.format_prometheus_metrics(
+                        data,
+                        1700000800,
+                        datasets=datasets,
+                        expected_mounted=['p\\1"x\n/ds'],
+                    )
                     self.assertIn(r'zfs_pool_error_count{pool="p\\1\"x\n"} 0', metrics)
+                    self.assertIn(
+                        r'zfs_dataset_key_loaded{pool="p\\1\"x\n",dataset="p\\1\"x\n/ds"} 0',
+                        metrics,
+                    )
+                    self.assertIn(
+                        r'zfs_dataset_mounted{pool="p\\1\"x\n",dataset="p\\1\"x\n/ds"} 0',
+                        metrics,
+                    )
+
+                def test_encryption_keys_and_expected_mounts(self):
+                    locked_datasets = [
+                        {
+                            "name": "bardioc",
+                            "pool": "bardioc",
+                            "encryption": "aes-256-gcm",
+                            "keystatus": "unavailable",
+                            "keylocation": "prompt",
+                            "mounted": "no",
+                        },
+                        {
+                            "name": "bardioc/public",
+                            "pool": "bardioc",
+                            "encryption": "aes-256-gcm",
+                            "keystatus": "unavailable",
+                            "keylocation": "none",
+                            "mounted": "no",
+                        },
+                        {
+                            "name": "bardioc/reserved",
+                            "pool": "bardioc",
+                            "encryption": "off",
+                            "keystatus": "-",
+                            "keylocation": "none",
+                            "mounted": "no",
+                        },
+                    ]
+                    metrics_locked = mod.format_prometheus_metrics(
+                        {"pools": {}},
+                        1700000900,
+                        datasets=locked_datasets,
+                        expected_mounted=["bardioc/public", "bardioc/private"],
+                    )
+                    self.assertIn(
+                        'zfs_dataset_key_loaded{pool="bardioc",dataset="bardioc"} 0',
+                        metrics_locked,
+                    )
+                    self.assertNotIn('dataset="bardioc/public"} 0\n', metrics_locked.split("zfs_dataset_mounted")[0])
+                    self.assertNotIn('dataset="bardioc/reserved"', metrics_locked)
+                    self.assertIn(
+                        'zfs_dataset_mounted{pool="bardioc",dataset="bardioc/public"} 0',
+                        metrics_locked,
+                    )
+                    self.assertIn(
+                        'zfs_dataset_mounted{pool="bardioc",dataset="bardioc/private"} 0',
+                        metrics_locked,
+                    )
+
+                    unlocked_datasets = [
+                        {
+                            "name": "bardioc",
+                            "pool": "bardioc",
+                            "encryption": "aes-256-gcm",
+                            "keystatus": "available",
+                            "keylocation": "prompt",
+                            "mounted": "no",
+                        },
+                        {
+                            "name": "bardioc/public",
+                            "pool": "bardioc",
+                            "encryption": "aes-256-gcm",
+                            "keystatus": "available",
+                            "keylocation": "none",
+                            "mounted": "yes",
+                        },
+                    ]
+                    metrics_unlocked = mod.format_prometheus_metrics(
+                        {"pools": {}},
+                        1700000960,
+                        datasets=unlocked_datasets,
+                        expected_mounted=["bardioc/public"],
+                    )
+                    self.assertIn(
+                        'zfs_dataset_key_loaded{pool="bardioc",dataset="bardioc"} 1',
+                        metrics_unlocked,
+                    )
+                    self.assertIn(
+                        'zfs_dataset_mounted{pool="bardioc",dataset="bardioc/public"} 1',
+                        metrics_unlocked,
+                    )
 
 
             suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestZfsStatus)

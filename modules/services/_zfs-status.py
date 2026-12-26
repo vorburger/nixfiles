@@ -63,8 +63,13 @@ def extract_leaf_vdevs(vdevs_map: dict[str, Any]) -> list[dict[str, Any]]:
     return leaves
 
 
-def format_prometheus_metrics(status_data: dict[str, Any], now_epoch: float) -> str:
-    """Render ZFS vdev error and scrub metrics in Prometheus text format."""
+def format_prometheus_metrics(
+    status_data: dict[str, Any],
+    now_epoch: float,
+    datasets: list[dict[str, str]] | None = None,
+    expected_mounted: list[str] | None = None,
+) -> str:
+    """Render ZFS vdev error, scrub, encryption key, and mount metrics in Prometheus text format."""
     pools = status_data.get("pools") or {}
     pool_names = sorted(pools) if isinstance(pools, dict) else []
 
@@ -74,6 +79,8 @@ def format_prometheus_metrics(status_data: dict[str, Any], now_epoch: float) -> 
     scrub_in_progress_lines: list[str] = []
     scrub_error_lines: list[str] = []
     scrub_end_lines: list[str] = []
+    key_loaded_lines: list[str] = []
+    dataset_mounted_lines: list[str] = []
 
     for pool_name in pool_names:
         pool_obj = pools.get(pool_name)
@@ -131,6 +138,40 @@ def format_prometheus_metrics(status_data: dict[str, Any], now_epoch: float) -> 
                 f'zfs_pool_scrub_in_progress{{pool="{esc_pool}"}} 0'
             )
 
+    ds_list = datasets or []
+    mounted_by_name = {d["name"]: d.get("mounted", "") for d in ds_list if "name" in d}
+
+    for ds in sorted(ds_list, key=lambda item: item.get("name", "")):
+        name = ds.get("name", "")
+        if not name:
+            continue
+        encryption = ds.get("encryption", "")
+        keylocation = ds.get("keylocation", "")
+        keystatus = ds.get("keystatus", "")
+        if (
+            encryption not in ("", "off", "-")
+            and keylocation not in ("", "none", "-")
+            and keystatus in ("available", "unavailable")
+        ):
+            pool = ds.get("pool") or name.split("/", 1)[0]
+            esc_pool = escape_label_value(pool)
+            esc_ds = escape_label_value(name)
+            loaded = 1 if keystatus == "available" else 0
+            key_loaded_lines.append(
+                f'zfs_dataset_key_loaded{{pool="{esc_pool}",dataset="{esc_ds}"}} {loaded}'
+            )
+
+    for ds_name in sorted(set(expected_mounted or [])):
+        if not ds_name:
+            continue
+        pool = ds_name.split("/", 1)[0]
+        esc_pool = escape_label_value(pool)
+        esc_ds = escape_label_value(ds_name)
+        is_mounted = 1 if mounted_by_name.get(ds_name) == "yes" else 0
+        dataset_mounted_lines.append(
+            f'zfs_dataset_mounted{{pool="{esc_pool}",dataset="{esc_ds}"}} {is_mounted}'
+        )
+
     lines = [
         "# HELP zfs_pool_error_count Number of known data errors reported by zpool status for the pool.",
         "# TYPE zfs_pool_error_count gauge",
@@ -150,6 +191,12 @@ def format_prometheus_metrics(status_data: dict[str, Any], now_epoch: float) -> 
         "# HELP zfs_pool_scrub_end_timestamp_seconds Unix timestamp when the most recent completed ZFS scrub finished.",
         "# TYPE zfs_pool_scrub_end_timestamp_seconds gauge",
         *scrub_end_lines,
+        "# HELP zfs_dataset_key_loaded Whether an encrypted ZFS encryption-root dataset key is loaded (1 = available, 0 = unavailable).",
+        "# TYPE zfs_dataset_key_loaded gauge",
+        *key_loaded_lines,
+        "# HELP zfs_dataset_mounted Whether a declared ZFS filesystem dataset is currently mounted (1 = yes, 0 = no).",
+        "# TYPE zfs_dataset_mounted gauge",
+        *dataset_mounted_lines,
         "# HELP zfs_status_last_scrape_timestamp_seconds Unix timestamp of the last successful ZFS status collection.",
         "# TYPE zfs_status_last_scrape_timestamp_seconds gauge",
         f"zfs_status_last_scrape_timestamp_seconds {int(now_epoch)}",
@@ -171,6 +218,42 @@ def collect_zpool_status(zpool_bin: str) -> dict[str, Any]:
     return data
 
 
+def collect_zfs_datasets(zfs_bin: str) -> list[dict[str, str]]:
+    """Query `zfs list` for filesystem encryption key and mount status."""
+    proc = subprocess.run(
+        [
+            zfs_bin,
+            "list",
+            "-Ho",
+            "name,encryption,keystatus,keylocation,mounted",
+            "-t",
+            "filesystem",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    datasets: list[dict[str, str]] = []
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) != 5:
+            continue
+        name, encryption, keystatus, keylocation, mounted = parts
+        datasets.append(
+            {
+                "name": name,
+                "pool": name.split("/", 1)[0],
+                "encryption": encryption,
+                "keystatus": keystatus,
+                "keylocation": keylocation,
+                "mounted": mounted,
+            }
+        )
+    return datasets
+
+
 def write_atomic(path: Path, content: str, mode: int | None = None) -> None:
     """Atomically write content to path using a same-directory temp file."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -184,16 +267,27 @@ def write_atomic(path: Path, content: str, mode: int | None = None) -> None:
     os.replace(tmp_path, path)
 
 
-def run_once(zpool_bin: str, output_path: Path) -> None:
+def run_once(
+    zpool_bin: str,
+    output_path: Path,
+    zfs_bin: str = "zfs",
+    expected_mounted: list[str] | None = None,
+) -> None:
     """Collect current ZFS status and atomically write Prometheus metrics."""
     status_data = collect_zpool_status(zpool_bin)
-    metrics_text = format_prometheus_metrics(status_data, time.time())
+    datasets = collect_zfs_datasets(zfs_bin)
+    metrics_text = format_prometheus_metrics(
+        status_data,
+        time.time(),
+        datasets=datasets,
+        expected_mounted=expected_mounted,
+    )
     write_atomic(output_path, metrics_text, mode=0o644)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Export ZFS vdev error and scrub metrics to Prometheus textfile collector."
+        description="Export ZFS vdev error, scrub, encryption key, and mount metrics to Prometheus textfile collector."
     )
     parser.add_argument(
         "--output", required=True, type=Path, help="Output .prom file path."
@@ -208,6 +302,17 @@ def main(argv: list[str] | None = None) -> int:
         "--zpool",
         default="zpool",
         help="Path to zpool binary (default: zpool).",
+    )
+    parser.add_argument(
+        "--zfs",
+        default="zfs",
+        help="Path to zfs binary (default: zfs).",
+    )
+    parser.add_argument(
+        "--expected-mounted",
+        action="append",
+        default=[],
+        help="ZFS filesystem dataset expected to be mounted (repeatable).",
     )
     parser.add_argument(
         "--once",
@@ -225,12 +330,12 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, _handle_signal)
 
     if args.once:
-        run_once(args.zpool, args.output)
+        run_once(args.zpool, args.output, args.zfs, args.expected_mounted)
         return 0
 
     while not stop_event.is_set():
         try:
-            run_once(args.zpool, args.output)
+            run_once(args.zpool, args.output, args.zfs, args.expected_mounted)
         except Exception as exc:  # noqa: BLE001
             print(
                 f"zfs-status: collection failed: {exc}",

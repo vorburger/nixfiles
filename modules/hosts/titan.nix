@@ -186,26 +186,42 @@ mkHost {
           "video"
           "render"
         ];
-        systemd.services.jellyfin.serviceConfig.PrivateUsers = lib.mkForce false;
-        systemd.services.nixarr-dirs = lib.mkIf (!vmTest) {
-          description = "Create Nixarr media directories on /bardioc/public";
-          after = [ "bardioc-public.mount" ];
-          bindsTo = [ "bardioc-public.mount" ];
-          wantedBy = [ "bardioc-public.mount" ];
-          serviceConfig = {
-            Type = "oneshot";
-            RemainAfterExit = true;
-            ExecStart = "${pkgs.systemd}/bin/systemd-tmpfiles --create --prefix=/bardioc/public";
-          };
-        };
-        systemd.services.transmission = lib.mkIf (!vmTest) {
-          after = [
-            "bardioc-public.mount"
-            "nixarr-dirs.service"
-          ];
-          bindsTo = [ "bardioc-public.mount" ];
-          requires = [ "nixarr-dirs.service" ];
-        };
+        systemd.services = lib.mkMerge [
+          {
+            jellyfin.serviceConfig.PrivateUsers = lib.mkForce false;
+            nixarr-dirs = lib.mkIf (!vmTest) {
+              description = "Create Nixarr media directories on /bardioc/public";
+              after = [ "bardioc-public.mount" ];
+              bindsTo = [ "bardioc-public.mount" ];
+              wantedBy = [ "bardioc-public.mount" ];
+              serviceConfig = {
+                Type = "oneshot";
+                RemainAfterExit = true;
+                ExecStart = "${pkgs.systemd}/bin/systemd-tmpfiles --create --prefix=/bardioc/public";
+              };
+            };
+          }
+          (lib.mkIf (!vmTest) (
+            lib.genAttrs
+              [
+                "jellyfin"
+                "transmission"
+                "radarr"
+                "sonarr"
+                "prowlarr"
+                "seerr"
+              ]
+              (_: {
+                after = [
+                  "bardioc-public.mount"
+                  "nixarr-dirs.service"
+                ];
+                bindsTo = [ "bardioc-public.mount" ];
+                requires = [ "nixarr-dirs.service" ];
+                wantedBy = [ "bardioc-public.mount" ];
+              })
+          ))
+        ];
 
         services.backup = {
           enable = true;

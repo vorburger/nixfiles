@@ -1598,6 +1598,10 @@ in
                     and (.dashboard.panels[] | select(.id == 17) | .type == "timeseries" and (.targets | any(.[]; .expr | contains("backup_offsite_repo_size_bytes"))))
                     and (.dashboard.panels[] | select(.id == 18) | .type == "timeseries" and (.targets[0].expr | contains("backup_offsite_data_added_bytes")))
                     and (.dashboard.panels[] | select(.id == 19) | .type == "timeseries" and (.targets[0].expr | contains("backup_offsite_duration_seconds")))
+                    and (.dashboard.panels[] | select(.id == 20) |
+                      .type == "table"
+                      and (.targets | any(.[]; .expr | contains("zfs_dataset_key_loaded")))
+                      and (.targets | any(.[]; .expr | contains("zfs_dataset_mounted"))))
                     and ([.dashboard.panels[] | select((.targets // []) | length > 0) | .targets[] | .expr] | all(contains("instance=~`''${instance:regex}:.*`")))
                   ' >/dev/null; then
                     echo "ZFS dashboard failed checks for ARC capacityLineOverride, SMART panel 8 queries, Vdev Errors panel 9, Last Scrub Age panel 10, Offsite Backups panels 11-19, or multi-host instance filter" >&2
