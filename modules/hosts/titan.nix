@@ -151,15 +151,17 @@ mkHost {
             # Work around RDNA 3 (gfx1102) ROCm/MES idle 100% gpu_busy_percent bug (ROCm/amdgpu#153)
             GPU_MAX_HW_QUEUES = "1";
 
-            # Reserve 5 GiB of VRAM for the GNOME desktop (2x 4K monitors, browser, IDEs) because
-            # ROCm hipMemGetInfo reports Mesa-used VRAM as free; without this, large models like
-            # gemma4:26b pin >15 GiB and cause amdgpu ENOMEM on display scanout framebuffers.
-            # Leaves ~11 GiB for Ollama, so gemma4:12b (~8.9 GiB) still fits 100% on GPU.
+            # Reserve 7 GiB in llama-server --fit so ~5.5 GiB remains free for the GNOME desktop
+            # (2x 4K monitors, browser, IDEs: ~4.1 GiB) after mmproj (~1.3 GiB) and the unmeasured
+            # Gemma 4 MTP draft model (~0.53 GiB) allocate ~1.84 GiB on top of the fit margin.
+            # ROCm hipMemGetInfo reports Mesa-used VRAM as free; at 5120 MiB total VRAM still hit
+            # 15.56 GiB (97.3%) with 13.39 GiB GTT spillover. At 7168 MiB, gemma4:26b caps around
+            # ~10.5 GiB KFD VRAM while gemma4:12b (~7.6 GiB pre-mmproj) still fits 100% on GPU.
             # Note: Ollama 0.40.22 uses OLLAMA_GPU_OVERHEAD (bytes) in sched.go, but does NOT
             # forward it to the llama-server runner; LLAMA_ARG_FIT_TARGET (MiB) is what actually
             # controls llama-server's --fit VRAM margin.
-            OLLAMA_GPU_OVERHEAD = "5368709120";
-            LLAMA_ARG_FIT_TARGET = "5120";
+            OLLAMA_GPU_OVERHEAD = "7516192768";
+            LLAMA_ARG_FIT_TARGET = "7168";
           };
         };
         environment.systemPackages = with unstable-pkgs; [
@@ -199,6 +201,13 @@ mkHost {
         systemd.services = lib.mkMerge [
           {
             jellyfin.serviceConfig.PrivateUsers = lib.mkForce false;
+            # Lower Ollama CPU and disk I/O priority so interactive dual-4K GNOME and IDE
+            # sessions preempt hybrid CPU MoE threads and multi-GB model cold loads.
+            ollama.serviceConfig = {
+              Nice = 10;
+              IOSchedulingClass = "best-effort";
+              IOSchedulingPriority = 7;
+            };
             nixarr-dirs = lib.mkIf (!vmTest) {
               description = "Create Nixarr media directories on /bardioc/public";
               after = [ "bardioc-public.mount" ];
