@@ -50,6 +50,10 @@ Setting `keepAlive = "7m"` (instead of `24h`) balances cold-start latency agains
 services.ollama-extra = {
   enable = true;
   package = unstable-pkgs.ollama-rocm;
+  # Allow 2 concurrent requests (e.g. Enola UI + CLI, or parallel Enola requests)
+  # instead of blocking behind 1 slot; adds only ~244 MiB KV cache on gemma4:26b
+  # (q8_0, 8192 ctx) and keeps gemma4:12b 100% on GPU under LLAMA_ARG_FIT_TARGET=7168.
+  numParallel = 2;
   environmentVariables = {
     # Work around RDNA 3 (gfx1102) ROCm/MES idle 100% gpu_busy_percent bug (ROCm/amdgpu#153)
     GPU_MAX_HW_QUEUES = "1";
@@ -86,7 +90,13 @@ Without `OLLAMA_MAX_LOADED_MODELS = "1"`, Ollama may keep multiple runners resid
 - **Root cause**: On Linux `amdgpu`/ROCm, `hipMemGetInfo` reports Mesa/DRM desktop buffers as free because TTM can evict them to GTT (host RAM). On `titan` with dual 4K monitors, GNOME Shell, Brave, Antigravity, and VS Code (~4.1 GiB desktop VRAM), loading `gemma4:26b` caused `llama-server` to see `16,268 MiB` free and pin **15.32 GiB** of KFD VRAM (**15.86 GiB** / 99.1% total VRAM, spiking GTT to **17.75 GiB** and stalling draft `sched_reserve` for 16.5 s), starving display scanout framebuffers (`gnome-shell`: `Direct scanout page flip failed: drmModeAtomicCommit: Cannot allocate memory`; kernel: `amdgpu_dm_plane_helper_prepare_fb: Failed to pin framebuffer with error -12`).
 - **Why `OLLAMA_GPU_OVERHEAD` alone is not enough on Ollama `0.40.22`**: Ollama's `sched.go` honors `OLLAMA_GPU_OVERHEAD = "5368709120"` (bytes), **but does not forward it to the `llama-server` runner** (`--fit-target` / `LLAMA_ARG_FIT_TARGET` stays at its `1,024 MiB` default). In addition, `llama-server` fails to measure the `+556 MiB` Gemma 4 MTP draft model (`Gemma4Assistant`) during fitting (`failed to measure the memory of the extra model, fitting without it`), so it still pinned **15.57 GiB** KFD VRAM (**15.96 GiB** / 99.7% total, **18.48 GiB** GTT) and throttled `gemma4:26b` decode to **2.20 tok/s**.
 - **Fix**: Setting `LLAMA_ARG_FIT_TARGET = "5120"` (5 GiB in MiB, whitelisted by Ollama `routes.go`) immediately eliminated `ENOMEM` page flips and jumped `gemma4:26b` decode from `2.20 tok/s` to **30.0–35.1 tok/s** (14 s cold load, `4.35 ms` draft reserve). However, because `mmproj` (`~1.3 GiB`) and the unmeasured MTP draft (`~0.53 GiB`) allocate `~1.84 GiB` on top of the `5,127 MiB` fit margin, actual KFD VRAM still reached **12.71 GiB**, pushing total VRAM to **15.56 GiB** (97.3%) and GTT to **13.39 GiB** (causing brief few-second UI hitches).
-- **Current tuning (`7168 MiB` + lower CPU/I/O priority)**: Raising `LLAMA_ARG_FIT_TARGET = "7168"` (and `OLLAMA_GPU_OVERHEAD = "7516192768"`, 7 GiB) caps `gemma4:26b` around **~10.5 GiB** KFD VRAM so **~5.5 GiB** stays free for ~4.1 GiB dual-4K GNOME + apps, while keeping `gemma4:12b` (~7.6 GiB pre-mmproj, ~8.9 GiB total) 100% on GPU. Setting `Nice = 10`, `IOSchedulingClass = "best-effort"`, and `IOSchedulingPriority = 7` on `systemd.services.ollama.serviceConfig` also lets GNOME Shell and interactive IDEs preempt 14+ CPU MoE threads and multi-GB cold-load disk reads.
+- **Current tuning (`7168 MiB` + lower CPU/I/O priority + `numParallel = 2`)**: Raising `LLAMA_ARG_FIT_TARGET = "7168"` (and `OLLAMA_GPU_OVERHEAD = "7516192768"`, 7 GiB) plus `Nice = 10`, `IOSchedulingClass = "best-effort"`, and `IOSchedulingPriority = 7` on `systemd.services.ollama.serviceConfig` produced a smooth dual-4K desktop with zero kernel/GNOME display errors:
+  - Steady KFD VRAM: **10.79 GiB** (total VRAM **13.35 GiB / 16.0 GiB**, 83.5%, **2.65 GiB free**)
+  - Peak GTT spillover: **3.14 GiB** (down from `13.39 GiB`)
+  - Peak GPU busy: **79%** (down from `98%`)
+  - `gemma4:26b` cold load: **~10 s**; sustained decode: **25.1–27.5 tok/s** (`19` overflowing MoE layers, MTP `mean len = 2.51–2.76`)
+  - `gemma4:12b` (~7.6 GiB pre-mmproj, ~8.9 GiB total) stays 100% on GPU.
+  - `numParallel = 2` allows two concurrent requests (e.g. Enola UI + CLI, or parallel agent calls) instead of queuing behind a single slot, costing only ~244 MiB of extra pre-allocated KV cache on `gemma4:26b` (`q8_0`, 8192 ctx) with dynamic compute when only 1 slot is active.
 
 ### Known `ollama ps` VRAM Under-Reporting Bug
 
@@ -100,7 +110,7 @@ On AMD RDNA 3 GPUs (`gfx1102`, RX 7600 XT), running ROCm/HIP applications that o
 
 - **Signature**: After inference finishes and `journalctl -u ollama` reports `all slots are idle`, `gpu_busy_percent` stays pinned at **100%**, clocks stay boosted (`sclk` ~2963 MHz, `mclk` ~1124 MHz), fans spin, and PPT power hovers around **~55 W** — while `mem_busy_percent` is near zero (~3%) and `vcn_busy_percent` is `0%`.
 - **Root cause**: Each `llama-server` ROCm process opens multiple KFD hardware queues (default `GPU_MAX_HW_QUEUES=4` plus SDMA/service queues, visible as 6 entries under `/sys/class/kfd/kfd/proc/<pid>/queues/`). After HIP memory ops, the MES scheduler can fail to transition the queue back to idle until the process exits.
-- **Workaround (`GPU_MAX_HW_QUEUES = "1"`)**: Limits HIP to a single physical hardware queue per process, multiplexing any extra streams onto it in round-robin fashion. For `llama-server` with `OLLAMA_NUM_PARALLEL = "1"`, token generation is inherently sequential on a single slot, so there is effectively no performance downside.
+- **Workaround (`GPU_MAX_HW_QUEUES = "1"`)**: Limits HIP to a single physical hardware queue per process, multiplexing any extra streams onto it in round-robin fashion. For `llama-server` (including with `numParallel = 2`, which batches active slots into a single sequential forward pass per step), there is effectively no performance downside.
 - **Immediate recovery**: If the GPU is already stuck at 100% busy while idle, restart Ollama to terminate the `llama-server` KFD processes:
 
   ```bash
@@ -119,7 +129,7 @@ On AMD RDNA 3 GPUs (`gfx1102`, RX 7600 XT), running ROCm/HIP applications that o
 | **Idle GPU Busy % & power**     | Prone to RDNA 3 `amdkfd`/MES idle bugs (mitigated by `GPU_MAX_HW_QUEUES = "1"` + `keepAlive = "7m"`) | Clean idle clocks/power; no `amdkfd`/MES hardware queues                                     |
 | **Feature maturity in Ollama**  | Best tested with new architectures (`gemma4`), Flash Attention, and quantized KV caches (`q8_0`)     | Occasionally lags upstream `llama.cpp` Vulkan fixes or hits RADV shader quirks on new models |
 
-**Decision**: `titan` stays on **`ollama-rocm`** with `keepAlive = "7m"`, `OLLAMA_MAX_LOADED_MODELS = "1"`, `GPU_MAX_HW_QUEUES = "1"`, `OLLAMA_GPU_OVERHEAD = "7516192768"`, `LLAMA_ARG_FIT_TARGET = "7168"`, and `Nice = 10` / low I/O priority (`IOSchedulingClass = "best-effort"`, `IOSchedulingPriority = 7`) to keep peak Gemma 4 speed, desktop responsiveness, and feature compatibility. `ixo` uses **`ollama-vulkan`** (`OLLAMA_VULKAN = "1"`, `OLLAMA_IGPU_ENABLE = "1"`) for its Intel Arc iGPU. If `titan` ever continues to hit MES idle hangs despite `GPU_MAX_HW_QUEUES = "1"` or brief compute hitches during active token generation, switching `titan` to `ollama-vulkan` is a straightforward fallback to benchmark against the `gemma4:12b` baseline above.
+**Decision**: `titan` stays on **`ollama-rocm`** with `keepAlive = "7m"`, `OLLAMA_MAX_LOADED_MODELS = "1"`, `numParallel = 2`, `GPU_MAX_HW_QUEUES = "1"`, `OLLAMA_GPU_OVERHEAD = "7516192768"`, `LLAMA_ARG_FIT_TARGET = "7168"`, and `Nice = 10` / low I/O priority (`IOSchedulingClass = "best-effort"`, `IOSchedulingPriority = 7`) to keep peak Gemma 4 speed, desktop responsiveness, and feature compatibility. `ixo` uses **`ollama-vulkan`** (`OLLAMA_VULKAN = "1"`, `OLLAMA_IGPU_ENABLE = "1"`) for its Intel Arc iGPU. If `titan` ever continues to hit MES idle hangs despite `GPU_MAX_HW_QUEUES = "1"` or brief compute hitches during active token generation, switching `titan` to `ollama-vulkan` is a straightforward fallback to benchmark against the `gemma4:12b` baseline above.
 
 ### Debugging Commands
 

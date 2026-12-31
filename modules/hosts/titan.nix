@@ -147,6 +147,10 @@ mkHost {
         services.ollama-extra = {
           enable = true;
           package = unstable-pkgs.ollama-rocm;
+          # Allow 2 concurrent requests (e.g. Enola UI + CLI, or parallel Enola requests)
+          # instead of blocking behind 1 slot; adds only ~244 MiB KV cache on gemma4:26b
+          # (q8_0, 8192 ctx) and keeps gemma4:12b 100% on GPU under LLAMA_ARG_FIT_TARGET=7168.
+          numParallel = 2;
           environmentVariables = {
             # Work around RDNA 3 (gfx1102) ROCm/MES idle 100% gpu_busy_percent bug (ROCm/amdgpu#153)
             GPU_MAX_HW_QUEUES = "1";
