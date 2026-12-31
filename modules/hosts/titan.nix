@@ -150,6 +150,16 @@ mkHost {
           environmentVariables = {
             # Work around RDNA 3 (gfx1102) ROCm/MES idle 100% gpu_busy_percent bug (ROCm/amdgpu#153)
             GPU_MAX_HW_QUEUES = "1";
+
+            # Reserve 5 GiB of VRAM for the GNOME desktop (2x 4K monitors, browser, IDEs) because
+            # ROCm hipMemGetInfo reports Mesa-used VRAM as free; without this, large models like
+            # gemma4:26b pin >15 GiB and cause amdgpu ENOMEM on display scanout framebuffers.
+            # Leaves ~11 GiB for Ollama, so gemma4:12b (~8.9 GiB) still fits 100% on GPU.
+            # Note: Ollama 0.40.22 uses OLLAMA_GPU_OVERHEAD (bytes) in sched.go, but does NOT
+            # forward it to the llama-server runner; LLAMA_ARG_FIT_TARGET (MiB) is what actually
+            # controls llama-server's --fit VRAM margin.
+            OLLAMA_GPU_OVERHEAD = "5368709120";
+            LLAMA_ARG_FIT_TARGET = "5120";
           };
         };
         environment.systemPackages = with unstable-pkgs; [

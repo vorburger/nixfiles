@@ -9,6 +9,7 @@ To enable Ollama on a host:
 ```nix
 services.ollama-extra = {
   enable = true;
+
   # Optional: specify package variant (e.g. ollama-rocm or ollama-vulkan)
   package = pkgs.ollama-rocm;
 };
@@ -52,6 +53,16 @@ services.ollama-extra = {
   environmentVariables = {
     # Work around RDNA 3 (gfx1102) ROCm/MES idle 100% gpu_busy_percent bug (ROCm/amdgpu#153)
     GPU_MAX_HW_QUEUES = "1";
+
+    # Reserve 5 GiB of VRAM for the GNOME desktop (2x 4K monitors, browser, IDEs) because
+    # ROCm hipMemGetInfo reports Mesa-used VRAM as free; without this, large models like
+    # gemma4:26b pin >15 GiB and cause amdgpu ENOMEM on display scanout framebuffers.
+    # Leaves ~11 GiB for Ollama, so gemma4:12b (~8.9 GiB) still fits 100% on GPU.
+    # Note: Ollama 0.40.22 uses OLLAMA_GPU_OVERHEAD (bytes) in sched.go, but does NOT
+    # forward it to the llama-server runner; LLAMA_ARG_FIT_TARGET (MiB) is what actually
+    # controls llama-server's --fit VRAM margin.
+    OLLAMA_GPU_OVERHEAD = "5368709120";
+    LLAMA_ARG_FIT_TARGET = "5120";
   };
 };
 ```
@@ -59,6 +70,12 @@ services.ollama-extra = {
 ### Multi-Runner VRAM Pileup & `OLLAMA_MAX_LOADED_MODELS = "1"`
 
 Without `OLLAMA_MAX_LOADED_MODELS = "1"`, Ollama may keep multiple runners resident concurrently when switching models or after `ollama pull` updates a model tag's digest. On `titan`, this previously left an old `gemma4:e2b` runner (`~2.8 GiB`), a `gemma4:12b` runner (`~8.9 GiB`), and a newly pulled `gemma4:e2b` runner loaded at the same time — pushing total VRAM to ~14.5 of 16 GiB (competing with GNOME) and forcing the third runner to fall back to CPU (`-ngl 0`).
+
+### Desktop VRAM Reservation (`OLLAMA_GPU_OVERHEAD` + `LLAMA_ARG_FIT_TARGET`)
+
+- **Root cause**: On Linux `amdgpu`/ROCm, `hipMemGetInfo` reports Mesa/DRM desktop buffers as free because TTM can evict them to GTT (host RAM). On `titan` with dual 4K monitors, GNOME Shell, Brave, Antigravity, and VS Code (~4.1 GiB desktop VRAM), loading `gemma4:26b` caused `llama-server` to see `16,268 MiB` free and pin **15.32 GiB** of KFD VRAM (**15.86 GiB** / 99.1% total VRAM, spiking GTT to **17.75 GiB** and stalling draft `sched_reserve` for 16.5 s), starving display scanout framebuffers (`gnome-shell`: `Direct scanout page flip failed: drmModeAtomicCommit: Cannot allocate memory`; kernel: `amdgpu_dm_plane_helper_prepare_fb: Failed to pin framebuffer with error -12`).
+- **Why `OLLAMA_GPU_OVERHEAD` alone is not enough on Ollama `0.40.22`**: Ollama's `sched.go` honors `OLLAMA_GPU_OVERHEAD = "5368709120"` (bytes), **but does not forward it to the `llama-server` runner** (`--fit-target` / `LLAMA_ARG_FIT_TARGET` stays at its `1,024 MiB` default). In addition, `llama-server` fails to measure the `+556 MiB` Gemma 4 MTP draft model (`Gemma4Assistant`) during fitting (`failed to measure the memory of the extra model, fitting without it`), so it still pinned **15.57 GiB** KFD VRAM (**15.96 GiB** / 99.7% total, **18.48 GiB** GTT) and throttled `gemma4:26b` decode to **2.20 tok/s**.
+- **Fix**: Setting `LLAMA_ARG_FIT_TARGET = "5120"` (5 GiB in MiB, whitelisted by Ollama `routes.go`) alongside `OLLAMA_GPU_OVERHEAD = "5368709120"` forces `llama-server`'s `--fit` routine to reserve `5,120 MiB + ~1,147 MiB (mmproj)` during main-model fitting, capping total KFD VRAM (including `mmproj` and unmeasured draft) around **~11.5 GiB** and leaving **~4.5 GiB** free for dual-4K GNOME + apps. `gemma4:12b` (~8.9 GiB total VRAM) still fits 100% on GPU with zero slowdown, while `gemma4:26b` spills extra MoE expert buffers cleanly into `titan`'s 64 GiB host RAM instead of evicting desktop framebuffers.
 
 ### Known `ollama ps` VRAM Under-Reporting Bug
 
@@ -91,7 +108,7 @@ On AMD RDNA 3 GPUs (`gfx1102`, RX 7600 XT), running ROCm/HIP applications that o
 | **Idle GPU Busy % & power**     | Prone to RDNA 3 `amdkfd`/MES idle bugs (mitigated by `GPU_MAX_HW_QUEUES = "1"` + `keepAlive = "7m"`) | Clean idle clocks/power; no `amdkfd`/MES hardware queues                                     |
 | **Feature maturity in Ollama**  | Best tested with new architectures (`gemma4`), Flash Attention, and quantized KV caches (`q8_0`)     | Occasionally lags upstream `llama.cpp` Vulkan fixes or hits RADV shader quirks on new models |
 
-**Decision**: `titan` stays on **`ollama-rocm`** with `keepAlive = "7m"`, `OLLAMA_MAX_LOADED_MODELS = "1"`, and `GPU_MAX_HW_QUEUES = "1"` to keep peak Gemma 4 speed and feature compatibility. `ixo` uses **`ollama-vulkan`** (`OLLAMA_VULKAN = "1"`, `OLLAMA_IGPU_ENABLE = "1"`) for its Intel Arc iGPU. If `titan` ever continues to hit MES idle hangs despite `GPU_MAX_HW_QUEUES = "1"`, switching `titan` to `ollama-vulkan` is a straightforward fallback to benchmark against the `gemma4:12b` baseline above.
+**Decision**: `titan` stays on **`ollama-rocm`** with `keepAlive = "7m"`, `OLLAMA_MAX_LOADED_MODELS = "1"`, `GPU_MAX_HW_QUEUES = "1"`, `OLLAMA_GPU_OVERHEAD = "5368709120"`, and `LLAMA_ARG_FIT_TARGET = "5120"` to keep peak Gemma 4 speed, desktop responsiveness, and feature compatibility. `ixo` uses **`ollama-vulkan`** (`OLLAMA_VULKAN = "1"`, `OLLAMA_IGPU_ENABLE = "1"`) for its Intel Arc iGPU. If `titan` ever continues to hit MES idle hangs despite `GPU_MAX_HW_QUEUES = "1"`, switching `titan` to `ollama-vulkan` is a straightforward fallback to benchmark against the `gemma4:12b` baseline above.
 
 ### Debugging Commands
 
