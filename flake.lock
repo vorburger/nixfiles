@@ -29,11 +29,11 @@
     "aifiles": {
       "flake": false,
       "locked": {
-        "lastModified": 1798303467,
-        "narHash": "sha256-GYPq5vpfBebf2/dAOKkk5cxpzakLUqAEwDCQ1oAccvc=",
+        "lastModified": 1798414191,
+        "narHash": "sha256-T6jBK1MJEuvvbKA4JRoE3SgxMgq+HDYfRvXk5p3uUSQ=",
         "owner": "vorburger",
         "repo": "aifiles",
-        "rev": "78c840c1c32e998558671cbc93ddd584244ef1ce",
+        "rev": "ca442effb158e2078c5b768dea0ad224a2850b40",
         "type": "github"
       },
       "original": {
